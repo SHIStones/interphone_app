@@ -10,3 +10,4 @@
 - Configuration descriptions must be Chinese and include units, valid ranges, and meanings; document in docs.
 - Do not inject demo data into the live UI. Test fixtures must be explicitly constructed in tests.
 - Validate with `flutter analyze`, `flutter test`, and an Android APK build.
+- 版本管理用 git：提交说明写中文，首行一句话概括改动，空一行后用「- 」分行列出具体变化；一个功能或一次修复一个提交，发版时打 `vX.Y.Z` 标签。代码、文档改动与版本号一起提交，构建产物（`build/`、`.dart_tool/`、`*.apk`）不入库。
