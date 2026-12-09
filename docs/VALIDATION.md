@@ -1,0 +1,211 @@
+# 同行对讲验证记录
+
+日期：2026-12-09。工程：`F:\MobileDev\projects\interphone_app`。所有命令先加载 `F:\MobileDev\scripts\Enter-MobileDev.ps1`。
+
+## 0.1.6 检测周期、离线变灰、长按删除与地图方位
+
+用户要求四件事：设备页给一个以秒为单位的默认检测周期，收到数据后按信号强度或槽号排列；设备编号每收到就累计计数，超过周期数没收到就把设备名和颜色变灰、保留上次定位并显示离线；长按设备弹出删除，删掉的设备进“我的 → 删除记录”可恢复；全部设备地图和设备详情的地图预览都要有十字方位并标东西南北。
+
+改动：
+
+- `lib/domain/telemetry.dart`：新增 `Presence { fresh, delayed, offline }` 与中文标签（最近收到 / 延迟 / 离线）、`DeviceRecord.ageSeconds()`、`DeviceRecord.presenceAt(now, periodSeconds, cycles)`——`age <= period` 为 fresh，`age > period * cycles` 为 offline，中间为 delayed。
+- `lib/services/app_state.dart`：`detectSeconds`（默认 60，5–3600）、`offlineCycles`（默认 3，2–20）、`deviceSort`（`DeviceSort { recent, rssi, slot }`）、`packets`（每设备累计帧数）、`deleted`（`DeletedDevice`，最多 50，带原名与帧数）。`devices` 排序改为 SOS 优先 → 所选排序（rssi 降序 / slot 升序）→ 最近收到；新增 `packetsOf`、`presenceOf`、`stateOf`、`remove`、`restore`、`purgeDeleted`；`saveSettings` 改为接收检测周期、周期数、排序与三个 UUID。持久化键 `detect_seconds`/`offline_cycles`/`device_sort`/`packets`/`deleted`，旧键 `freshness_seconds` 仍作回退读取。
+- `lib/ui/home.dart`：设备行显示“收到 N 次”；离线行套 `Opacity(0.55)` + 灰度矩阵 `ColorFiltered` 变灰，状态文本 `Key('state-<id>')`；行 `Key('device-row-<id>')` 绑定长按删除；“我的”新增 `deleted-entry`（副标题显示可恢复台数）。
+- `lib/ui/deleted_page.dart`（新增）：删除确认 sheet（`delete-device-confirm`，说明“随时可以在我的 → 删除记录里恢复”）与删除记录页（`deleted-<id>` 行、`restore-<id>` 恢复按钮、AppBar “清空”二次确认）。
+- `lib/ui/settings_page.dart`：“设备状态”段改为检测周期、离线判定周期数、设备排列三个控件，并注明 SOS 始终置顶。
+- `lib/ui/map_view.dart`：新增 `MapCompass`（`map-compass`，66 px 白底圆、十字 + 红色北向三角 + 北/东/南/西四字，Semantics 说明“地图上方为北”），放在 `DeviceMap` 的 `Positioned(left: 10, bottom: 26)`，全部设备地图与设备详情预览同时生效。
+
+同时修掉地图空白：`onMapReady` 里立刻 `fitCamera` 时首帧尚未布局，flutter_map 的视口是 0×0，只按一个错误相机请求了 1–4 张瓦片，表现为首屏空白、拖一下才出图（切换“仅离线”回在线同样复现）。改为 `addPostFrameCallback` 后再 fit。另把 `AllDevicesMapPage` 的 `DeviceMap` key 带上图源、包 id 与 `offlineOnly`，切换数据源时重建地图。
+
+自动验证：`flutter analyze` 无问题；`flutter test` 76 项全部通过（新增 `test/presence_test.dart` 4 项：presence 分档与标签、SOS 优先的三种排序、删除→恢复→清空保留帧数与别名、收帧累计；`test/ui_test.dart` 新增 1 项：离线行变灰、长按删除、删除记录恢复、两处地图都有指南针与四向文字）。`test/maps_test.dart` 三处临时目录清理改为带重试的 `_deleteTemp`，消除 `errno 145`（目录不是空）偶发失败；连续两轮全量测试均 76 项通过。
+
+真机（HONOR PTP_AN10，Android 17，0.1.6+7）确认：
+
+- “设置”里把检测周期设 5 秒、离线判定设 2 个周期后，注入 4 台模拟设备，10 秒不再上报即全部变灰并显示“离线”，电量与最后一次定位仍保留。截图：[离线变灰](device-debug/device-offline-grey.png)、[设置项](device-debug/settings-detection-period.png)。
+- 设备排列切到“按信号强度由强到弱”，列表为 FEED0001(—) → FEED0002(−71) → FEED0003(−88) → FEED0004(−103)，与注入的 RSSI 一致；行内“收到 3 次”随每次注入递增。截图：[计数与排序](device-debug/device-list-counts.png)。
+- 长按 FEED0004 弹出删除确认，确认后列表剩 3 台；“我的”显示“删除记录 1 台可恢复”，进入可见 FEED0004 与删除时间，点“恢复”后回到列表。截图：[长按删除](device-debug/device-longpress-delete.png)、[删除记录](device-debug/device-deleted-records.png)、[我的入口](device-debug/device-profile-deleted-entry.png)。
+- 全部设备地图与 FEED0002 详情页地图左下角均出现指南针（北红箭头朝上、东在右、南在下、西在左）。截图：[全部设备地图](device-debug/map-standard-first-open.png)、[详情页地图](device-debug/device-details-map-compass.png)。
+- 地图首屏空白已修：打开“全部设备地图”直接显示高德标准地图瓦片（天安门一带），不再需要拖动；“仅离线”打开显示所选离线包瓦片、关掉立即回到在线底图并重绘。截图：[离线包瓦片](device-debug/map-offline-pack-tiles.png)。
+- 验证结束后把检测周期恢复为 60 秒、离线判定 3、排列“最近收到优先”。
+
+已知行为：删除后恢复的设备沿用删除前最后一次接收时间，若已超过离线周期，恢复出来就是灰色“离线”，直到它再次上报。
+
+0.1.6 release APK 构建、v2 签名与 16 KB zipalign 检查通过，真机 versionName 0.1.6、versionCode 7。交付文件 `F:\MobileDev\releases\interphone-0.1.6-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.6-build.json`。
+
+## 0.1.5 设备详情页的相对位置
+
+用户要求：设备信息页要显示“我的位置相对于这个设备”的东向距离、北向距离和直线距离，以及“这个设备相对于我的位置”的方位。
+
+改动：
+
+- `lib/domain/telemetry.dart`：新增 `GeoOffset`、`geoOffset()`（局部切平面，东向按平均纬度取 `R·cosφ`）、`compassLabel()`（八方位）、`signedMeters()`、`formatMeters()`。距离在 1 km 内给 `m`、超过给 `km`，与既有“距手机”口径一致；两点相距 0.5 m 内视为同一位置，方位显示 `—`。
+- `lib/ui/home.dart`：设备详情页经纬度下方新增 `device-relative-block`，三行——`我相对设备 东 ±x · 北 ±y`、`直线距离`、`设备方位 八方位 + 角度（从我看向设备）`，并附一行口径说明（正值为我位于设备东/北侧，方位以正北 0° 顺时针）。手机未定位或设备无有效位置时只显示提示，不残留旧数值。
+- 测试：新增 `test/relative_position_test.dart`（正东 1 km 得 +1000/0/90°、正北 0°、南北互换变号、西南 225°、重合点无方位、与 `distanceMeters` 一致、八方位边界与格式化）；`test/ui_test.dart` 新增用例校验详情页四行文本、`直线距离` 与 `距手机` 数值一致、以及无手机定位时的提示。
+
+自动验证：`flutter analyze` 无问题；`flutter test` 71 项全部通过。
+
+真机（HONOR PTP_AN10，Android 17）确认：注入 4 台模拟设备后打开 FEED0002，详情页显示 `我相对设备 东 -175 m · 北 -389 m`、`直线距离 427 m`、`设备方位 东北 024°（从我看向设备）`，与固件偏移（手机为中心 −0.0020° 经度、−0.0035° 纬度）手算一致；列表里“距手机 427 m”与详情页直线距离相同。截图：[详情页相对位置](device-debug/device-relative-position.png)。
+
+同机（本机网关 FEED0001，与手机坐标相差约 0.1 m）显示 `东 +0 m · 北 +0 m`、`直线距离 0 m`、`设备方位 同一位置`，没有出现 0.0° 这类无意义方位。截图：[重合位置](device-debug/device-relative-same-spot.png)。
+
+0.1.5 release APK 构建、v2 签名及 16 KB zipalign 检查通过，真机 versionName 显示“同行对讲 0.1.5”。交付文件 `F:\MobileDev\releases\interphone-0.1.5-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.5-build.json`。真机在打包收尾时从 adb 掉线（`adb devices` 为空），安装与截图验证均发生在掉线前。
+
+## 0.1.4 离线包选择、内置图源下载与模拟上报
+
+用户在本轮提出三件事：地图页（全部设备地图）打开“仅离线”后，左侧下拉框应换成手机里可用的离线地图包；“软件我是自用的，就按照你的方式改吧”即接受把内置高德/Esri 图源开放小范围下载；并希望能模拟接收蓝牙数据看实际效果。
+
+改动：
+
+- `lib/ui/map_view.dart`（`AllDevicesMapPage`）：`maps.offlineOnly` 为真时把图源下拉框换成离线包下拉框（key `offline-pack-dropdown`），条目来自 `maps.packs`；打开开关且未选包时自动选第一个；包列表为空时下拉禁用并提示“还没有离线地图。在‘离线地图’里导入或下载一个，再回来选择。”。
+- `lib/services/map_store.dart`：新增 `_online` 记住最近使用的在线底图。`setOffline(false)` 清空 `selectedPack`，当前图源 `url` 为空时回退到 `_online`；`initialize()` 读盘后归一化 `!offlineOnly → selectedPack = null`。修掉一个真 bug：原来关掉“仅离线”后仍会用 MBTiles 供瓦片，因为瓦片层只看 `selectedPack?.mbtilesFile`。
+- `lib/domain/map_models.dart`：amap 与 esri 增加 `downloadable: true`；`download_preview_page.dart` 底部提示按是否可下载二选一。
+- 新增 `lib/domain/sample_report.dart`：`simulatedIdPrefix = 'FEED'`，`simulatedReportFrame` 生成 CRLF 结尾的固件同格式 `{"list":[...]}`（4 台：本机网关 + 3 台成员，含 18% 低电量；`sos: true` 追加 6% 电量求救设备），`simulatedUpdateFrame` 只更新两台成员位置。
+- 新增 `lib/ui/simulate_sheet.dart` 与 `lib/services/app_state.dart` 的 `forget(test)`：模拟 sheet 四个动作都走 `state.receive(utf8.encode(frame))` 真实解码路径，因此设备记录、地图标记与收发日志一并更新；清除只删 `FEED` 前缀记录。
+- 入口放在“我的”页显式列表项 `simulate-entry`，不向实时 UI 自动注入演示数据（符合 AGENTS.md）。
+
+自动验证：`flutter analyze` 无问题；`flutter test` 63 项全部通过（新增：仅离线切换离线包、模拟上报注入与清除、模拟帧解析）。
+
+真机（HONOR PTP_AN10，Android 17）逐屏确认：
+
+- “我的”页出现“模拟接收（调试）”入口与版本“同行对讲 0.1.4”。截图：[模拟入口](device-debug/simulate-entry.png)。
+- 模拟 sheet 顶部文案显示“中心取手机位置”，说明手机定位已就绪；点“模拟 4 台设备上报”后切到设备页：FEED0001（本机、92%、蓝牙已断开）、FEED0002 76%/427 m、FEED0003 43%/461 m、FEED0004 18%（红色）/540 m，时间戳与信噪比字段齐全。截图：[模拟设备列表](device-debug/simulated-devices.png)、[模拟面板](device-debug/simulate-sheet.png)。
+- 全部设备地图：卫星影像下 4 个标记落在实际建筑与道路上，“我的位置”蓝色点在中心；切标准地图（高德，GCJ-02）后街道与地名正常显示，标注按当前图源坐标转换。截图：[卫星标记](device-debug/map-satellite-markers.png)、[标准地图](device-debug/map-standard-amap.png)。
+- 打开“仅离线”：下拉框从“标准地图/卫星影像”换成离线包列表，自动选中“My Map”，署名变为“本地地图包 · 仅显示已下载瓦片”，底图来自 MBTiles。截图：[离线包下拉](device-debug/map-offline-pack-list.png)、[离线包瓦片](device-debug/map-offline-pack-tiles.png)。
+- 内置图源下载端到端跑通：下载预览页中心为手机坐标 `37.998940 / 114.483055 · 手机定位`，面板图源“标准地图”、提示改为“下载会逐张请求瓦片，请只取自用的小范围，遵守图源服务条款。”，估算 `186 张 · 约 7.3 MB`，“开始下载”可用。截图：[内置源面板](device-debug/download-panel-builtin-source.png)。
+- 下载进度页实时显示“离线区域 · 标准地图 · GCJ-02 · 12～16 级 · 下载中 · 可用 16/186 张 · 失败 0”，约 45 秒后变为“已完成 · 可用 186 / 186 张 · 失败 0”。截图：[下载进度](device-debug/download-progress.png)。
+- 新包出现在“仅离线”下拉里（My Map、离线区域），选“离线区域”后只显示该区域已下载瓦片，4 个标记仍在；关掉“仅离线”自动回到上一次的标准地图高德底图，未再沿用离线瓦片（验证 `map_store` 的 `_online` 回退）。
+- “模拟位置更新”后再看：FEED0002、FEED0003 时间戳变为 17:25:41、电量与距离同步变化，设备列表按最近收到重排、旧记录标“历史数据”；地图上两个标记移动到新位置。截图：[更新后的设备列表](device-debug/simulated-devices-updated.png)、[更新后的地图标记](device-debug/map-position-update.png)。
+- 面板按钮的点击区域曾误判：uiautomator 语义节点显示“估算容量/开始下载”在 y≈2343–2511，而不是按截图比例推算的 2584；按语义坐标点击后估算与下载均正常。后续用语义 dump 取坐标，不再按截图比例硬推。
+
+0.1.4 release APK 构建、v2 签名及 16 KB zipalign 检查通过，`adb install -r` 升级保留原有地图包。交付文件 `F:\MobileDev\releases\interphone-0.1.4-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.4-build.json`。
+
+## 0.1.3 下载预览页与标准地图修复
+
+用户要求：把“下载地图区域”原来的表单（图源、地图包名称、中心坐标、宽高、级别、估算、开始下载）改成在线地图预览页，可切换标准地图与卫星影像；下载配置改到右侧滑出面板；预览中心等于手机实际定位，无定位时用北京天安门；下载配置经纬度初始为手机坐标；在预览里轻点地图落点，下载中心改为该点坐标，即自定义下载区域；同时解决地图页标准地图空白。
+
+标准地图空白的根因在真机网络上确认，不是代码渲染问题：`adb shell ping tile.openstreetmap.org` 解析到 `199.16.158.12` 后 3 个包全部丢失，`curl` 对 `tile.openstreetmap.org` 12 秒超时、0 字节；同一时刻 `webrd01.is.autonavi.com` 返回 200、8491 字节、70 ms，`server.arcgisonline.com` 的 Esri 影像 200 但 5.5 秒，`tile.openstreetmap.de` 200、2.8 秒。国内网络下 OSM 主域名被污染不可达，所以内置“标准地图”改用高德瓦片（GCJ-02，maxZoom 18，署名“© 高德地图”，图源 `id: amap`），并移除 `id: 'osm'`。旧安装保存的 `source: 'osm'` 在新版本里找不到时会自然回落到第一个图源，不需要迁移代码。电脑端访问 OSM 正常（可能走代理），不能作为判断依据。
+
+改动：
+
+- `lib/domain/map_models.dart`：默认图源改为 amap + Esri 影像；新增 `beijingCenter`、`inGcj02Bounds`、`wgs84FromSourcePosition`（GCJ-02 反算，6 次不动点迭代）、`defaultDownloadCenter`、`regionRect`。
+- 新增 `lib/ui/download_preview_page.dart`：整页 FlutterMap + 在线瓦片，顶部切换标准地图/卫星影像，顶部中心胶囊显示当前中心与来源（手机定位/北京天安门（未定位）/地图选点）；轻点地图落红色圆点，按所选图源 datum 反算回 WGS84 写入下载配置；右侧竖排“下载设置”tab 滑出面板；手机位置用蓝色圆点；按宽高画选区多边形。
+- 新增 `lib/ui/source_editor_page.dart`：把 `SourceEditor` 从 `offline_page.dart` 迁出，两个页面共用，避免循环依赖。
+- `lib/ui/offline_page.dart`：删除旧的 `DownloadEditor`、`SourceEditor`，跳转改为 `DownloadPreviewPage`。
+- 测试：新增 `test/download_preview_test.dart`（GCJ-02 往返、天安门默认中心、选区矩形、手机定位起点 + 选点反算、面板估算、无定位回落与切图源保持中心）；`ui_test.dart`、`offline_flow_test.dart`、`maps_test.dart` 按 GCJ-02 默认源与 amap 修正。
+
+自动验证：`flutter analyze` 无问题；`flutter test` 60 项全部通过（含设置 `REFERENCE_MBTILES` 后的真实参考 MBTiles 用例；未设置该变量时该项跳过）。
+
+真机（HONOR PTP_AN10，Android 17）逐屏确认：
+
+- 地图页切“标准地图”正常显示高德街道瓦片和地名（石家庄站、塔坛等），蓝色“我的位置”正确，右下署名为“© 高德地图”。截图：[标准地图预览](device-debug/preview-standard-map.png)。
+- 下载预览页初始中心等于手机坐标（`37.99894, 114.48306 · 手机定位`）；切卫星影像后瓦片正常，拖动有效，轻点后中心变为 `37.98516, 114.47340 · 地图选点`，红点跟随、蓝色手机点保留。截图：[卫星影像选点](device-debug/preview-satellite-tap.png)。
+- 右侧面板显示图源“标准地图”、坐标 `37.985159 / 114.473397`、宽高 5/5、级别 12–16；点“估算容量”得到 `189 张 · 约 7.4 MB（按每张 40 KB）`。截图：[下载配置面板](device-debug/preview-settings.png)。
+- 内置图源不开放批量下载，“开始下载”保持禁用并显示“内置图源只用于在线预览，批量下载需先添加允许下载的图源”。
+- 缩放切换后偶发一整屏只有空白方格（瓦片仍在请求中），等待或重新进入即恢复；这是瓦片加载中的占位，不影响已加载级别。
+
+0.1.3 release APK 构建、v2 签名及 16 KB zipalign 检查通过。交付文件 `F:\MobileDev\releases\interphone-0.1.3-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.3-build.json`。
+
+## 0.1.2 手机位置修复
+
+用户反馈：手机定位成功后，地图仍提示暂无设备位置，没有“我的位置”标记。原因是旧版标记只遍历对讲机记录，空状态也只统计对讲机；此外离线包中心优先于手机位置，异步首次取得手机坐标时没有自动调整视角。
+
+修复：
+
+- 手机使用独立蓝色“我的位置”标记，不混入对讲机列表及数量。按当前图源坐标体系显示，原始坐标保持不变。
+- 没有对讲机位置时优先在手机坐标打开地图，包括离线图源。没有手机坐标时，进入全部设备地图发起一次定位；异步取得坐标后显示标记并居中。
+- “回到我的位置”按钮立即回到已有坐标并重新定位，定位成功后更新视角；定位失败显示提示。定位状态由地图直接监听。
+- “显示全部位置”包含手机及对讲机，单设备详情保持对讲机视角。常规数据刷新不会不断把用户拖动的地图拉回。
+- 手机位置图标的中心与实际坐标对齐；离线包外仍可显示坐标标记，但没有对应底图的区域不能显示当地街道。
+
+验证：完整自动测试 55 项通过，静态分析无问题。新增在线/离线手机标记、GCJ-02 显示坐标转换、手机位置优先于离线包中心、延迟定位、定位刷新按钮、全部位置范围和详情视角测试。标记锚点细化后，7 项界面测试再次通过。
+
+真机：已成功更新 HONOR PTP_AN10，安装清单确认 0.1.2 / versionCode 3。进入地图后成功自动获取手机位置，显示“手机已定位”和蓝色“我的位置”；切换卫星图后实际显示该位置周边底图，点击“回到我的位置”完成定位刷新。手机 UI 与截图确认旧空状态消失；本次应用 Flutter/AndroidRuntime 错误日志没有新的相关错误。截图：[0.1.2 手机定位地图](device-debug/phone-location-012.png)。
+
+0.1.2 release APK 构建、v2 签名及 16 KB zipalign 检查通过。交付文件为 `F:\MobileDev\releases\interphone-0.1.2-android-trial.apk`，SHA-256 和文件大小见同目录 `interphone-0.1.2-build.json`。OSM 在本次手机网络下未显示的问题，已在 0.1.3 换成高德瓦片后解决；没有真实对讲机的连接收发验收仍待硬件。
+
+以下为 0.1.1 的地图、蓝牙扫描及断网验收记录。
+
+## 自动验证
+
+- `flutter analyze`：无问题。
+- `flutter test`：51 项通过，包含 `REFERENCE_MBTILES` 指定的真实参考文件导入。
+- Android release 最终构建成功，`apksigner verify --verbose --print-certs` 通过（v2），`zipalign -c -P 16 4` 通过。最终交付包为 `F:\MobileDev\releases\interphone-0.1.1-android-trial.apk`，大小与 SHA-256 记录在同目录 `interphone-0.1.1-build.json`。
+- 界面预览：`previews/devices.png`、`device-details.png`、`bluetooth.png`、`terminal.png`。已检查 360 px 小屏、1.5 倍文字，以及键盘显示时发送区域的布局。
+
+协议测试覆盖所有字节边界的 JSON 分包、UTF-8、连续 JSON、缩进 JSON、嵌套/转义、过大帧、非法字段、无定位、接收时间、设备合并、发送失败、HEX 和距离计算。
+
+BLE 测试使用可控平台替身，覆盖 CH9141/自定义配置优先、旧版唯一写通道识别、歧义拒绝、手动通道校验、连接切换、取消、旧回调、分包写入和 UI 手动选择。不能替代真实蓝牙硬件验证。
+
+地图测试覆盖 WGS84→GCJ-02 控制点、有限范围与瓦片数量限制、跨日期线 ZIP 中心、ZIP 路径保护、有效图片导入、MBTiles TMS 与重启恢复、无效元数据拒绝、删除选中包后恢复在线。下载使用模拟 HTTP 响应测试 429 重试、暂停/续传、不重复请求已有瓦片、坏图片失败及修复。
+
+0.1.1 新增回归测试：通过真实 `NetworkTileProvider` 和模拟 HTTP 客户端验证图片解码、瓦片 URL 与 User-Agent 传递；验证本地瓦片和仅离线缺失瓦片分支；验证空设备列表时离线地图初始级别及放大/缩小操作。
+
+## 真实参考文件
+
+读取并通过生产导入入口验证：
+
+`C:\Users\shile\Desktop\Development\interphone _v2\目标位置\target_location\data\map.mbtiles`
+
+- 大小 106,012,672 字节。
+- 栅格 PNG，6,428 个瓦片，缩放级别 3～18。
+- 数据库元数据原始名称 `My Map`。
+- 测试临时副本位于 F 盘并在测试后移除；原文件未改动，也未打包到 APK。
+- 已通过手机系统文件选择器从 `Download/000-Interphone/reference.mbtiles` 导入，并完成关闭 Wi-Fi 和移动数据后强制停止、重启、显示与缩放验证。原始文件和手机导入的地图包均保留。
+- 导入与读取通过，不代表每个地图位置/级别覆盖完整；超出包内覆盖范围不会产生新的细节。
+
+## 手机调试结果
+
+设备为用户 USB 连接的 HONOR PTP_AN10，Android 17 / API 37，物理屏幕 1280×2800、density 560。最终通过安装清单确认版本为 0.1.1、versionCode 2。
+
+| 检查项 | 实际结果 |
+| --- | --- |
+| USB 更新与冷启动 | 成功安装，已有地图包在更新和重启后保留 |
+| 在线卫星影像 | Esri 影像实际显示；截图见下方 |
+| 标准地图 OSM | 当前手机网络下未显示；根因尚未确定，不能标记通过 |
+| MBTiles 导入 | 系统文件选择器导入真实参考地图，6,428 个瓦片 |
+| 断网离线地图 | 同时关闭 Wi-Fi 和移动数据，强制停止后重新启动；地图街道显示、放大按钮通过 |
+| 网络恢复 | 验证后恢复 Wi-Fi 和移动数据，两项系统状态均为 1 |
+| 页面与地图控件 | 检查页面导航、无设备状态、图源切换、放大/缩小及地图显示 |
+| 蓝牙扫描 | 允许附近设备权限后发现周边设备；停止扫描可用，未连接无关设备 |
+| 收发页面 | 向右滑动进入收发页；未连接时发送按钮禁用 |
+| 手机定位 | 已授予精确定位权限，成功获取手机位置 |
+| 运行错误 | 修复后检查本次地图流程的应用 Flutter/AndroidRuntime 错误日志，未出现新的相关错误 |
+
+真机发现并修复了 `LocalFirstProvider` 调用当前 `NetworkTileProvider.getImage` 引发 `UnimplementedError` 的问题。现改用支持取消加载的接口，并传递 User-Agent。增加地图缩放按钮；参考离线包默认以 14 级打开，避免原先以 3 级打开时难以浏览街道。
+
+真机证据：[在线卫星图](device-debug/satellite-final.png)、[断网后重启的离线地图](device-debug/offline-no-network.png)。这些截图来自实际手机，不含演示设备。
+
+## 技术与发行状态
+
+Flutter 3.50.2 / Dart 3.14.2，JDK 21，Android compileSdk 37，依赖由 `pubspec.lock` 锁定。Android SDK 35/36/37 与 CMake、NDK、Gradle、Dart 缓存均在 F 盘。
+
+APK 是 0.1.4+5 联调试用版，release 编译，使用调试证书签名。商店签名、上架资料和应用商店发布未配置。默认项目标识 `com.shistones.interphone_app`，显示名“同行对讲”。
+
+通过 APK 实际清单确认：最低 Android API 24（Android 7.0），targetSdk 36，compileSdk 37，包含 arm64-v8a、armeabi-v7a、x86_64 三种架构。
+
+iOS 工程保留蓝牙和定位使用说明，当前 Windows 环境未构建 iOS。日后需在 macOS / Xcode 验证插件、权限、沙盒文件路径和真机连接。
+
+## 尚需真机验收
+
+手机已连接并完成上述验证。用户暂时没有对讲机，按用户要求本轮主要调试地图和界面；以下仍不标记为通过：
+
+1. 权限拒绝/再授权完整流程、蓝牙系统开关切换及对讲机实际 GATT UUID。
+2. CH9141 实际收发、通知跨包、断开后重连、连续运行和手机后台行为。
+3. 两台及以上对讲机收到真实 GNSS 后，设备页、单设备与全部设备地图是否同步更新。
+4. 手机侧 ZIP 导入流程；MBTiles 导入、断网冷启动及缩放已经通过。
+5. 手机内区域下载已在 0.1.4 用高德图源跑通一次 186 张（估算 7.3 MB，实际约 45 秒、失败 0）；断网续传、切后台暂停恢复、存储空间不足提示与大范围限流仍未验证；在线图源在用户网络的可访问性已确认（高德可达、OSM 不可达）。
+6. 发送内容由固件实际执行/回显。现有正式固件没有实现通用手机配置命令，TX 成功仅证明蓝牙提交写入。模拟上报只证明解码与界面刷新链路，不等于真实链路。
+
+## 可复现命令
+
+```powershell
+. F:\MobileDev\scripts\Enter-MobileDev.ps1
+Set-Location F:\MobileDev\projects\interphone_app
+flutter analyze
+$env:CAPTURE_UI = '1'
+$env:REFERENCE_MBTILES = 'C:\Users\shile\Desktop\Development\interphone _v2\目标位置\target_location\data\map.mbtiles'
+flutter test
+flutter build apk --release
+```
+
+预览截图仅使用测试记录，关闭网络底图绘制以保证测试稳定；实际 App 默认显示在线图层或用户选中的离线瓦片。
