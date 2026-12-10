@@ -209,3 +209,12 @@ flutter build apk --release
 ```
 
 预览截图仅使用测试记录，关闭网络底图绘制以保证测试稳定；实际 App 默认显示在线图层或用户选中的离线瓦片。
+
+## 持续集成（GitHub Actions）
+
+远端 `https://github.com/SHIStones/interphone_app`（私有）已接入流水线 `.github/workflows/ci.yml`：push 到 `main`、`v*` 标签、Pull Request 和手动触发都会执行。
+
+- 环境：ubuntu-latest + JDK 21（temurin）+ Flutter 3.50.2（stable，启用缓存）+ Android SDK 平台 `platforms;android-37.0` 与 `build-tools;36.0.0`。
+- 步骤：`flutter pub get` → `flutter analyze --fatal-infos --fatal-warnings` → `flutter test --coverage` → awk 汇总行覆盖率 → `flutter build apk --debug` → 上传覆盖率报告与调试包（保留 7 天）。
+- 首次运行（提交 `cc0d8a0`）因平台包名写成 `platforms;android-37` 失败，改为 `platforms;android-37.0` 后通过。
+- 最近一次通过：提交 `20f9a59`，运行 [48443623742](https://github.com/SHIStones/interphone_app/actions/runs/48443623742)，全部 11 个步骤成功；静态检查 0 问题，测试 75 通过 1 跳过（CI 未提供参考 MBTiles，故跳过），行覆盖率 75.0%（2248/2997），调试包成功构建，产物 `interphone-debug`（约 94 MB）可下载。
