@@ -1,7 +1,7 @@
 # Interphone mobile app
 
-- Flutter / Dart, Android first. Keep iOS source compatible; iOS builds require macOS.
-- Load `F:\MobileDev\scripts\Enter-MobileDev.ps1` before build commands.
+- Flutter 3.50.2 / Dart 3.14.2, JDK 21, Android SDK platform 37.0 + build-tools 36.0.0. Android first; keep iOS source compatible, iOS builds require macOS.
+- Before build commands, make sure `flutter`, `ANDROID_HOME` and `JAVA_HOME` are on the shell environment.
 - Follow the user's reference: pale blue header; bottom navigation 设备 / 蓝牙 / 我的; responsive device rows; device details above a map; lower-right all-device map action.
 - On the Bluetooth screen, a rightward swipe from the scan page opens the serial terminal. Also provide a visible navigation action.
 - Incoming BLE bytes use CRLF-framed JSON. `list[0]` is the local gateway; remaining entries are received peers. Preserve device coordinates and reception timestamps. `(0,0)` means no usable position under the current protocol.

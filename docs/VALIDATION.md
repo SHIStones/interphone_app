@@ -1,6 +1,6 @@
 # 同行对讲验证记录
 
-日期：2026-12-09。工程：`F:\MobileDev\projects\interphone_app`。所有命令先加载 `F:\MobileDev\scripts\Enter-MobileDev.ps1`。
+日期：2026-12-09。工程：本仓库根目录。所有命令在已配置 Flutter、Android SDK 与 JDK 21 的终端里执行。
 
 ## 0.1.6 检测周期、离线变灰、长按删除与地图方位
 
@@ -30,7 +30,7 @@
 
 已知行为：删除后恢复的设备沿用删除前最后一次接收时间，若已超过离线周期，恢复出来就是灰色“离线”，直到它再次上报。
 
-0.1.6 release APK 构建、v2 签名与 16 KB zipalign 检查通过，真机 versionName 0.1.6、versionCode 7。交付文件 `F:\MobileDev\releases\interphone-0.1.6-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.6-build.json`。
+0.1.6 release APK 构建、v2 签名与 16 KB zipalign 检查通过，真机 versionName 0.1.6、versionCode 7。交付文件 `releases/interphone-0.1.6-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.6-build.json`。
 
 ## 0.1.5 设备详情页的相对位置
 
@@ -48,7 +48,7 @@
 
 同机（本机网关 FEED0001，与手机坐标相差约 0.1 m）显示 `东 +0 m · 北 +0 m`、`直线距离 0 m`、`设备方位 同一位置`，没有出现 0.0° 这类无意义方位。截图：[重合位置](device-debug/device-relative-same-spot.png)。
 
-0.1.5 release APK 构建、v2 签名及 16 KB zipalign 检查通过，真机 versionName 显示“同行对讲 0.1.5”。交付文件 `F:\MobileDev\releases\interphone-0.1.5-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.5-build.json`。真机在打包收尾时从 adb 掉线（`adb devices` 为空），安装与截图验证均发生在掉线前。
+0.1.5 release APK 构建、v2 签名及 16 KB zipalign 检查通过，真机 versionName 显示“同行对讲 0.1.5”。交付文件 `releases/interphone-0.1.5-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.5-build.json`。真机在打包收尾时从 adb 掉线（`adb devices` 为空），安装与截图验证均发生在掉线前。
 
 ## 0.1.4 离线包选择、内置图源下载与模拟上报
 
@@ -77,7 +77,7 @@
 - “模拟位置更新”后再看：FEED0002、FEED0003 时间戳变为 17:25:41、电量与距离同步变化，设备列表按最近收到重排、旧记录标“历史数据”；地图上两个标记移动到新位置。截图：[更新后的设备列表](device-debug/simulated-devices-updated.png)、[更新后的地图标记](device-debug/map-position-update.png)。
 - 面板按钮的点击区域曾误判：uiautomator 语义节点显示“估算容量/开始下载”在 y≈2343–2511，而不是按截图比例推算的 2584；按语义坐标点击后估算与下载均正常。后续用语义 dump 取坐标，不再按截图比例硬推。
 
-0.1.4 release APK 构建、v2 签名及 16 KB zipalign 检查通过，`adb install -r` 升级保留原有地图包。交付文件 `F:\MobileDev\releases\interphone-0.1.4-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.4-build.json`。
+0.1.4 release APK 构建、v2 签名及 16 KB zipalign 检查通过，`adb install -r` 升级保留原有地图包。交付文件 `releases/interphone-0.1.4-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.4-build.json`。
 
 ## 0.1.3 下载预览页与标准地图修复
 
@@ -103,7 +103,7 @@
 - 内置图源不开放批量下载，“开始下载”保持禁用并显示“内置图源只用于在线预览，批量下载需先添加允许下载的图源”。
 - 缩放切换后偶发一整屏只有空白方格（瓦片仍在请求中），等待或重新进入即恢复；这是瓦片加载中的占位，不影响已加载级别。
 
-0.1.3 release APK 构建、v2 签名及 16 KB zipalign 检查通过。交付文件 `F:\MobileDev\releases\interphone-0.1.3-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.3-build.json`。
+0.1.3 release APK 构建、v2 签名及 16 KB zipalign 检查通过。交付文件 `releases/interphone-0.1.3-android-trial.apk`，大小与 SHA-256 见 `interphone-0.1.3-build.json`。
 
 ## 0.1.2 手机位置修复
 
@@ -121,7 +121,7 @@
 
 真机：已成功更新 HONOR PTP_AN10，安装清单确认 0.1.2 / versionCode 3。进入地图后成功自动获取手机位置，显示“手机已定位”和蓝色“我的位置”；切换卫星图后实际显示该位置周边底图，点击“回到我的位置”完成定位刷新。手机 UI 与截图确认旧空状态消失；本次应用 Flutter/AndroidRuntime 错误日志没有新的相关错误。截图：[0.1.2 手机定位地图](device-debug/phone-location-012.png)。
 
-0.1.2 release APK 构建、v2 签名及 16 KB zipalign 检查通过。交付文件为 `F:\MobileDev\releases\interphone-0.1.2-android-trial.apk`，SHA-256 和文件大小见同目录 `interphone-0.1.2-build.json`。OSM 在本次手机网络下未显示的问题，已在 0.1.3 换成高德瓦片后解决；没有真实对讲机的连接收发验收仍待硬件。
+0.1.2 release APK 构建、v2 签名及 16 KB zipalign 检查通过。交付文件为 `releases/interphone-0.1.2-android-trial.apk`，SHA-256 和文件大小见同目录 `interphone-0.1.2-build.json`。OSM 在本次手机网络下未显示的问题，已在 0.1.3 换成高德瓦片后解决；没有真实对讲机的连接收发验收仍待硬件。
 
 以下为 0.1.1 的地图、蓝牙扫描及断网验收记录。
 
@@ -129,7 +129,7 @@
 
 - `flutter analyze`：无问题。
 - `flutter test`：51 项通过，包含 `REFERENCE_MBTILES` 指定的真实参考文件导入。
-- Android release 最终构建成功，`apksigner verify --verbose --print-certs` 通过（v2），`zipalign -c -P 16 4` 通过。最终交付包为 `F:\MobileDev\releases\interphone-0.1.1-android-trial.apk`，大小与 SHA-256 记录在同目录 `interphone-0.1.1-build.json`。
+- Android release 最终构建成功，`apksigner verify --verbose --print-certs` 通过（v2），`zipalign -c -P 16 4` 通过。最终交付包为 `releases/interphone-0.1.1-android-trial.apk`，大小与 SHA-256 记录在同目录 `interphone-0.1.1-build.json`。
 - 界面预览：`previews/devices.png`、`device-details.png`、`bluetooth.png`、`terminal.png`。已检查 360 px 小屏、1.5 倍文字，以及键盘显示时发送区域的布局。
 
 协议测试覆盖所有字节边界的 JSON 分包、UTF-8、连续 JSON、缩进 JSON、嵌套/转义、过大帧、非法字段、无定位、接收时间、设备合并、发送失败、HEX 和距离计算。
@@ -144,7 +144,7 @@ BLE 测试使用可控平台替身，覆盖 CH9141/自定义配置优先、旧�
 
 读取并通过生产导入入口验证：
 
-`C:\Users\shile\Desktop\Development\interphone _v2\目标位置\target_location\data\map.mbtiles`
+`目标位置/target_location\data\map.mbtiles`
 
 - 大小 106,012,672 字节。
 - 栅格 PNG，6,428 个瓦片，缩放级别 3～18。
@@ -199,11 +199,11 @@ iOS 工程保留蓝牙和定位使用说明，当前 Windows 环境未构建 iOS
 ## 可复现命令
 
 ```powershell
-. F:\MobileDev\scripts\Enter-MobileDev.ps1
-Set-Location F:\MobileDev\projects\interphone_app
+# 先准备 Flutter、Android SDK 与 JDK 21 的环境变量
+Set-Location interphone_app
 flutter analyze
 $env:CAPTURE_UI = '1'
-$env:REFERENCE_MBTILES = 'C:\Users\shile\Desktop\Development\interphone _v2\目标位置\target_location\data\map.mbtiles'
+$env:REFERENCE_MBTILES = '目标位置/target_location\data\map.mbtiles'
 flutter test
 flutter build apk --release
 ```
