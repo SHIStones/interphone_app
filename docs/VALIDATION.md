@@ -1,6 +1,25 @@
 # 同行对讲验证记录
 
-日期：2026-12-09。工程：本仓库根目录。所有命令在已配置 Flutter、Android SDK 与 JDK 21 的终端里执行。
+日期：2026-12-10。工程：本仓库根目录。所有命令在已配置 Flutter、Android SDK 与 JDK 21 的终端里执行。
+
+## 0.1.7 开源首发
+
+目标：以 MIT 协议开源，仓库转为公开并发布首个 Release。
+
+改动：
+
+- 新增 `LICENSE`（MIT）与 `CHANGELOG.md`，版本变更从 README 迁出。
+- README 改为公开仓库版本：功能、下载安装、从源码构建、蓝牙协议字段表、地图与坐标说明、目录结构、测试与 CI、已知限制与免责声明。
+- `docs/VALIDATION.md`、`AGENTS.md` 去掉本机绝对路径，改用通用环境说明。
+- `pubspec.yaml` 版本 0.1.7+8，「我的」页脚版本文字同步。
+
+自动验证：`flutter analyze --fatal-infos --fatal-warnings` 无问题；`flutter test` 76 项全部通过（设置 `REFERENCE_MBTILES` 后无跳过项）。
+
+构建：release APK 63,199,635 字节，SHA-256 `4317EE4C6FC1BF798255EDCDAE451D1E607576D24AAAC383DA699F72608409AF`；`aapt2 dump badging` 显示 versionName 0.1.7、versionCode 8、minSdk 24、targetSdk 36、compileSdk 37、三种 ABI；`apksigner verify` 通过（v2，调试证书）；`zipalign -c -P 16` 校验通过。
+
+发布：仓库 `SHIStones/interphone_app` 转为公开（GitHub 识别许可为 MIT），Release `v0.1.7` 附带 `interphone-0.1.7-android.apk`；`main` 与标签推送后流水线两条记录（main、v0.1.7）均触发。
+
+未验证：本轮 `adb devices` 为空（手机未连接），未做真机安装复验，安装体验需在下一次设备在线时补确认；功能代码与 0.1.6 相同，0.1.6 的真机结论仍然有效。
 
 ## 0.1.6 检测周期、离线变灰、长按删除与地图方位
 
