@@ -759,7 +759,7 @@ class ProfilePage extends StatelessWidget {
       Padding(
         padding: const EdgeInsets.only(bottom: 16),
         child: Text(
-          '同行对讲 0.1.6',
+          '同行对讲 0.1.7',
           style: const TextStyle(fontSize: 12, color: Color(0xFF7B8798)),
         ),
       ),
