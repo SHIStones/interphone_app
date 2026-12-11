@@ -116,6 +116,14 @@ class AppState extends ChangeNotifier {
   int receivedBytes = 0;
   int sentBytes = 0;
   int invalidReports = 0;
+
+  /// Bytes that arrive within this window are shown as a single RX entry,
+  /// the way SSCOM joins a serial packet. 0 disables the join.
+  int rxJoinMs = 50;
+  final List<int> _rxPending = [];
+  final StringBuffer _rxPendingText = StringBuffer();
+  DateTime? _rxPendingAt;
+  Timer? _rxTimer;
   double? phoneLatitude;
   double? phoneLongitude;
   DateTime? phonePositionAt;
@@ -127,10 +135,26 @@ class AppState extends ChangeNotifier {
           .startChunkedConversion(StringConversionSink.fromStringSink(_rxText));
 
   void _resetReceiveStream() {
+    flushRx();
     decoder.reset();
     _rxUtf8.close();
     _rxText.clear();
     _rxUtf8 = _newUtf8Sink();
+  }
+
+  /// Writes the buffered RX bytes out as one log entry right away.
+  void flushRx() {
+    _rxTimer?.cancel();
+    _rxTimer = null;
+    if (_rxPending.isEmpty) return;
+    final bytes = List<int>.of(_rxPending);
+    final text = _rxPendingText.toString();
+    final at = _rxPendingAt ?? DateTime.now();
+    _rxPending.clear();
+    _rxPendingText.clear();
+    _rxPendingAt = null;
+    terminal.add(TerminalEntry('RX', bytes, at, decodedText: text));
+    if (terminal.length > 400) terminal.removeRange(0, terminal.length - 400);
   }
 
   @override
@@ -204,6 +228,7 @@ class AppState extends ChangeNotifier {
       20,
     );
     deviceSort = DeviceSort.byName(_preferences!.getString('device_sort'));
+    rxJoinMs = (_preferences!.getInt('rx_join_ms') ?? 50).clamp(0, 1000);
     try {
       final savedAliases =
           jsonDecode(_preferences!.getString('aliases') ?? '{}') as Map;
@@ -269,15 +294,19 @@ class AppState extends ChangeNotifier {
     if (_disposed) return;
     receivedBytes += bytes.length;
     _rxUtf8.add(bytes);
-    _log(
-      TerminalEntry(
-        'RX',
-        List<int>.of(bytes),
-        DateTime.now(),
-        decodedText: _rxText.toString(),
-      ),
-    );
+    _rxPending.addAll(bytes);
+    _rxPendingText.write(_rxText.toString());
     _rxText.clear();
+    _rxPendingAt ??= DateTime.now();
+    if (rxJoinMs <= 0) {
+      flushRx();
+    } else {
+      _rxTimer?.cancel();
+      _rxTimer = Timer(Duration(milliseconds: rxJoinMs), () {
+        flushRx();
+        notifyListeners();
+      });
+    }
     for (final frame in decoder.add(bytes)) {
       if (!frame.trimLeft().startsWith('{')) continue;
       try {
@@ -320,6 +349,7 @@ class AppState extends ChangeNotifier {
   }) async {
     final bytes = encodeTerminal(input, hex: hex, ending: ending);
     try {
+      flushRx();
       await ble.write(bytes);
       sentBytes += bytes.length;
       _log(TerminalEntry('TX', bytes, DateTime.now()));
@@ -332,9 +362,23 @@ class AppState extends ChangeNotifier {
   }
 
   void clearTerminal() {
+    _rxTimer?.cancel();
+    _rxTimer = null;
+    _rxPending.clear();
+    _rxPendingText.clear();
+    _rxPendingAt = null;
     terminal.clear();
     receivedBytes = 0;
     sentBytes = 0;
+    notifyListeners();
+  }
+
+  /// [milliseconds] 0 shows every notification separately; 1–1000 joins the
+  /// bytes that arrive within that window into one RX entry.
+  Future<void> setRxJoinMs(int milliseconds) async {
+    rxJoinMs = milliseconds.clamp(0, 1000);
+    flushRx();
+    await _preferences?.setInt('rx_join_ms', rxJoinMs);
     notifyListeners();
   }
 
@@ -524,6 +568,11 @@ class AppState extends ChangeNotifier {
     _rxUtf8.close();
     _ticker?.cancel();
     _saveTimer?.cancel();
+    _rxTimer?.cancel();
+    _rxTimer = null;
+    _rxPending.clear();
+    _rxPendingText.clear();
+    _rxPendingAt = null;
     unawaited(_incoming?.cancel());
     ble.removeListener(_linkChanged);
     ble.dispose();

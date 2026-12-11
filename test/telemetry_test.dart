@@ -15,6 +15,8 @@ void main() {
     });
     expect(TelemetryDecoder().add(utf8.encode(frame)).single, frame);
     final state = AppState(FakeBle(), ticking: false);
+    // 逐字节场景关掉合并，直接看每个通知的文本。
+    state.setRxJoinMs(0);
     final bytes = utf8.encode('中文🙂测试\r\n');
     for (final byte in bytes) {
       state.receive([byte]);

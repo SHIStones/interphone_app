@@ -440,7 +440,7 @@ class _TerminalPanelState extends State<TerminalPanel> {
               ),
               const SizedBox(height: 4),
               Text(
-                'RX ${state.receivedBytes} 字节   TX ${state.sentBytes} 字节   解析异常 ${state.invalidReports + state.decoder.droppedFrames}',
+                'RX ${state.receivedBytes} 字节   TX ${state.sentBytes} 字节   解析异常 ${state.invalidReports + state.decoder.droppedFrames}   合并 ${state.rxJoinMs == 0 ? '关闭' : '${state.rxJoinMs} ms'}',
                 style: const TextStyle(fontSize: 11, color: Color(0xFF69788E)),
               ),
             ],

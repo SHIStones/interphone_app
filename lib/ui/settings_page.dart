@@ -18,6 +18,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController write;
   late final TextEditingController detect;
   late final TextEditingController cycles;
+  late final TextEditingController rxJoin;
   late DeviceSort sort;
   bool saving = false;
   @override
@@ -33,6 +34,7 @@ class _SettingsPageState extends State<SettingsPage> {
     write = TextEditingController(text: link?.writeUuid ?? ch9141WriteUuid);
     detect = TextEditingController(text: '${widget.state.detectSeconds}');
     cycles = TextEditingController(text: '${widget.state.offlineCycles}');
+    rxJoin = TextEditingController(text: '${widget.state.rxJoinMs}');
     sort = widget.state.deviceSort;
   }
 
@@ -43,6 +45,7 @@ class _SettingsPageState extends State<SettingsPage> {
     write.dispose();
     detect.dispose();
     cycles.dispose();
+    rxJoin.dispose();
     super.dispose();
   }
 
@@ -50,16 +53,21 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final seconds = int.tryParse(detect.text);
       final misses = int.tryParse(cycles.text);
+      final join = int.tryParse(rxJoin.text);
       if (seconds == null || seconds < 5 || seconds > 3600) {
         throw const FormatException('检测周期应为 5～3600 秒');
       }
       if (misses == null || misses < 2 || misses > 20) {
         throw const FormatException('离线判定应为 2～20 个周期');
       }
+      if (join == null || join < 0 || join > 1000) {
+        throw const FormatException('接收合并超时应为 0～1000 毫秒');
+      }
       final serviceId = normalizeBleUuid(service.text);
       final notifyId = normalizeBleUuid(notify.text);
       final writeId = normalizeBleUuid(write.text);
       setState(() => saving = true);
+      await widget.state.setRxJoinMs(join);
       await widget.state.saveSettings(
         detect: seconds,
         cycles: misses,
@@ -137,6 +145,28 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 8),
         const Text(
           '安全优先：任何排列下 SOS 求救设备都置顶。',
+          style: TextStyle(fontSize: 12, color: Color(0xFF69788E)),
+        ),
+        const SizedBox(height: 30),
+        const Text(
+          '数据收发',
+          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const Key('rx-join-ms'),
+          controller: rxJoin,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: '接收合并超时（毫秒）',
+            helperText:
+                '这段时间内连续收到的字节算作一包，只显示一条 RX；超过就分开显示。'
+                '默认 50，与串口助手的超时时间一致；填 0 表示不合并。',
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          '只影响收发页的显示：解析和设备列表不受合并影响，分包缺失也能拼回完整 JSON。',
           style: TextStyle(fontSize: 12, color: Color(0xFF69788E)),
         ),
         const SizedBox(height: 30),
