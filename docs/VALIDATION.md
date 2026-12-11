@@ -2,6 +2,22 @@
 
 日期：2026-12-10。工程：本仓库根目录。所有命令在已配置 Flutter、Android SDK 与 JDK 21 的终端里执行。
 
+## 0.1.8 收发页按超时时间合并分包
+
+需求：参考串口助手的「超时时间」机制（截图默认 50 ms），在用户设定的时间窗口内收到的字节算作一包，不要拆成多条 RX 显示。
+
+改动：
+
+- `lib/services/app_state.dart`：新增 `rxJoinMs`（默认 50，0～1000，0 表示不合并）、待显示缓冲 `_rxPending`/`_rxPendingText`/`_rxPendingAt` 与 `_rxTimer`。`receive()` 只做三件事——累计字节、喂给 `TelemetryDecoder`、把字节追加到待显示缓冲并重置超时定时器；定时器到期由 `flushRx()` 写成一条 RX，时间戳取窗口内第一个字节的到达时刻。
+- `flushRx()` 为公开方法：发送前先刷出，保证 TX 排在已有 RX 之后；断连、重连、切换通道时也先刷出再清空解码状态；`clearTerminal()` 直接丢弃缓冲；`dispose()` 取消定时器。
+- `lib/ui/settings_page.dart`：在「设备状态」和「蓝牙收发通道」之间新增「数据收发 → 接收合并超时（毫秒）」，说明只影响显示、不影响解析，校验范围 0～1000。
+- `lib/ui/bluetooth_page.dart`：收发页标题追加 `合并 50 ms` / `合并 关闭`，联调时能直接看到当前窗口。
+- 新增 `test/rx_join_test.dart`：窗口内三片合成一条、关闭合并时逐条显示、`flushRx` 手动刷出、`clearTerminal` 丢弃缓冲、设置页保存该项，共 5 项。`test/telemetry_test.dart` 的逐字节用例显式关闭合并，保持原断言含义。
+
+自动验证：`flutter analyze --fatal-infos --fatal-warnings` 无问题；`flutter test` 81 项全部通过（原 76 项 + 新增 5 项）。
+
+未验证：本轮 `adb devices` 仍为空，手机未连接，未做真机上的合并效果复验；合并窗口行为由单元测试覆盖，实际观感需设备在线时再看。
+
 ## 0.1.7 开源首发
 
 目标：以 MIT 协议开源，仓库转为公开并发布首个 Release。
