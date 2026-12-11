@@ -16,7 +16,14 @@
 
 自动验证：`flutter analyze --fatal-infos --fatal-warnings` 无问题；`flutter test` 81 项全部通过（原 76 项 + 新增 5 项）。
 
-未验证：本轮 `adb devices` 仍为空，手机未连接，未做真机上的合并效果复验；合并窗口行为由单元测试覆盖，实际观感需设备在线时再看。
+真机（HONOR PTP-AN10，Android 17，0.1.8+9）确认：
+
+- 设置页新增的「数据收发 → 接收合并超时（毫秒）」默认 50，说明文字写明只影响显示、不影响解析；保存后收发页标题同步为「合并 50 ms」。截图：[设置项](device-debug/settings-rx-join.png)。
+- 默认 50 ms 时，对讲机每包约 648 字节的 JSON 完整显示为一条 RX（时间戳取该窗口第一个字节的到达时刻），不再出现 `"battery":` 被切开的两行。截图：[合并 50 ms](device-debug/terminal-rx-join-50ms.png)。
+- 把该值改为 0 保存并重连后，同一条 JSON 被拆成两条 RX：`16:41:09.284899` 停在 `"battery":`，`16:41:09.331929` 接着 `100,"sos":0,...`，与用户最初上传的现象一致。截图：[合并关闭](device-debug/terminal-rx-join-off.png)。
+- 验证完成后已把设置改回 50 并重新连接，标题恢复为「合并 50 ms」。
+
+操作提醒：设置页保存会主动断开当前蓝牙连接（`saveSettings` 内 disconnect），改完需要回「蓝牙 → 扫描连接」重新连一次才能看到新窗口的效果。
 
 ## 0.1.7 开源首发
 
