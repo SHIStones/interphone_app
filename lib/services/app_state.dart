@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../domain/config_protocol.dart';
 import '../domain/telemetry.dart';
 import 'ble_link.dart';
+import 'config_client.dart';
 
 class TerminalEntry {
   const TerminalEntry(
@@ -87,7 +89,13 @@ class AppState extends ChangeNotifier {
   final BleLink ble;
   final Map<String, DeviceRecord> records = {};
   final List<TerminalEntry> terminal = [];
-  final TelemetryDecoder decoder = TelemetryDecoder();
+
+  /// 字节流分流：`{` 开头是 JSON 遥测，`55 AA` 开头是参数协议帧。
+  final BleFrameRouter router = BleFrameRouter();
+
+  /// 参数配置客户端，读写都走同一条蓝牙透传。
+  late final ConfigClient config = ConfigClient(transport: _transportConfig);
+
   final StringBuffer _rxText = StringBuffer();
   late ByteConversionSink _rxUtf8 = _newUtf8Sink();
   bool _disposed = false;
@@ -117,6 +125,11 @@ class AppState extends ChangeNotifier {
   int sentBytes = 0;
   int invalidReports = 0;
 
+  /// 参数协议统计：成功解析的帧数、CRC/长度错误、应答超时。
+  int configFrames = 0;
+  int configErrors = 0;
+  int _configRouterErrors = 0;
+
   /// Bytes that arrive within this window are shown as a single RX entry,
   /// the way SSCOM joins a serial packet. 0 disables the join.
   int rxJoinMs = 50;
@@ -136,7 +149,8 @@ class AppState extends ChangeNotifier {
 
   void _resetReceiveStream() {
     flushRx();
-    decoder.reset();
+    router.reset();
+    config.reset();
     _rxUtf8.close();
     _rxText.clear();
     _rxUtf8 = _newUtf8Sink();
@@ -290,51 +304,110 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 收到一段蓝牙字节：先按首字节分流，JSON 走遥测解析，`55 AA` 走参数协议。
+  ///
+  /// 显示缓冲只收 JSON 与帧外字节，二进制参数帧单独记成一条带说明的 RX，
+  /// 这样「接收合并超时」不会把两种报文搅在一起。
   void receive(List<int> bytes) {
     if (_disposed) return;
     receivedBytes += bytes.length;
-    _rxUtf8.add(bytes);
-    _rxPending.addAll(bytes);
-    _rxPendingText.write(_rxText.toString());
-    _rxText.clear();
-    _rxPendingAt ??= DateTime.now();
-    if (rxJoinMs <= 0) {
-      flushRx();
-    } else {
-      _rxTimer?.cancel();
-      _rxTimer = Timer(Duration(milliseconds: rxJoinMs), () {
+    final now = DateTime.now();
+    router.add(
+      bytes,
+      onText: (chunk) {
+        _rxUtf8.add(chunk);
+        _rxPending.addAll(chunk);
+        _rxPendingText.write(_rxText.toString());
+        _rxText.clear();
+      },
+      onJson: _handleJson,
+      onConfig: _handleConfig,
+    );
+    if (_rxPending.isNotEmpty) {
+      _rxPendingAt ??= now;
+      if (rxJoinMs <= 0) {
         flushRx();
-        notifyListeners();
-      });
-    }
-    for (final frame in decoder.add(bytes)) {
-      if (!frame.trimLeft().startsWith('{')) continue;
-      try {
-        final incomingRecords = TelemetryDecoder.parse(frame, DateTime.now());
-        localId = incomingRecords.first.id;
-        for (final record in incomingRecords) {
-          records[record.id] = record;
-          packets[record.id] = (packets[record.id] ?? 0) + 1;
-        }
-        if (records.length > 512) {
-          final oldest = records.values.toList()
-            ..sort(
-              (first, second) => first.receivedAt.compareTo(second.receivedAt),
-            );
-          for (final record in oldest.take(records.length - 512)) {
-            records.remove(record.id);
-          }
-        }
-        _saveTimer?.cancel();
-        _saveTimer = Timer(
-          const Duration(seconds: 1),
-          () => unawaited(_saveRecords()),
-        );
-      } on FormatException {
-        invalidReports++;
+      } else {
+        _rxTimer?.cancel();
+        _rxTimer = Timer(Duration(milliseconds: rxJoinMs), () {
+          flushRx();
+          notifyListeners();
+        });
       }
     }
+    final broken = router.crcErrors + router.lengthErrors;
+    if (broken != _configRouterErrors) {
+      final delta = broken - _configRouterErrors;
+      _configRouterErrors = broken;
+      configErrors += delta;
+      _log(
+        TerminalEntry(
+          '错误',
+          const [],
+          now,
+          message: '参数帧校验失败 $delta 次（CRC 或长度不对，已按协议丢弃）',
+        ),
+      );
+    }
     notifyListeners();
+  }
+
+  void _handleJson(String frame) {
+    if (!frame.trimLeft().startsWith('{')) return;
+    try {
+      final incomingRecords = TelemetryDecoder.parse(frame, DateTime.now());
+      localId = incomingRecords.first.id;
+      for (final record in incomingRecords) {
+        records[record.id] = record;
+        packets[record.id] = (packets[record.id] ?? 0) + 1;
+      }
+      if (records.length > 512) {
+        final oldest = records.values.toList()
+          ..sort(
+            (first, second) => first.receivedAt.compareTo(second.receivedAt),
+          );
+        for (final record in oldest.take(records.length - 512)) {
+          records.remove(record.id);
+        }
+      }
+      _saveTimer?.cancel();
+      _saveTimer = Timer(const Duration(seconds: 1), () => unawaited(_saveRecords()));
+    } on FormatException {
+      invalidReports++;
+    }
+  }
+
+  void _handleConfig(ConfigFrame frame, List<int> raw) {
+    flushRx();
+    configFrames++;
+    config.handleFrame(frame);
+    _log(
+      TerminalEntry(
+        'RX',
+        raw,
+        DateTime.now(),
+        decodedText: '[配置] ${describeConfigResponse(frame)}',
+      ),
+    );
+  }
+
+  /// 参数请求的发送通道：真实写入蓝牙，并把请求记进收发页日志。
+  Future<void> _transportConfig(List<int> bytes) async {
+    flushRx();
+    try {
+      await ble.write(bytes);
+      sentBytes += bytes.length;
+      _log(
+        TerminalEntry(
+          'TX',
+          bytes,
+          DateTime.now(),
+          decodedText: '[配置] ${describeConfigRequest(bytes)}',
+        ),
+      );
+    } finally {
+      notifyListeners();
+    }
   }
 
   void _log(TerminalEntry entry) {
@@ -574,6 +647,7 @@ class AppState extends ChangeNotifier {
     _rxPendingText.clear();
     _rxPendingAt = null;
     unawaited(_incoming?.cancel());
+    config.dispose();
     ble.removeListener(_linkChanged);
     ble.dispose();
     super.dispose();

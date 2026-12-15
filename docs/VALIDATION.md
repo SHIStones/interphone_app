@@ -2,6 +2,42 @@
 
 日期：2026-12-10。工程：本仓库根目录。所有命令在已配置 Flutter、Android SDK 与 JDK 21 的终端里执行。
 
+## 0.2.0 蓝牙参数配置协议
+
+需求：按固件文档 `bluetooth_param_protocol.md`（1.0）把参数读写接进 App，让手机可以改对讲机的 LoRa、对讲与蓝牙参数。
+
+改动：
+
+- `lib/domain/config_protocol.dart`（新增）：CRC-8/SMBUS、请求/响应/通知组帧、`0x00`–`0x21` 参数表（名称、类型、范围、步长、选项、只读、A/B 实例）与本地校验；`BleFrameRouter` 逐字节分流 JSON 与 `55 AA` 帧，`0x55` 后不是 `0xAA` 时退回显示，LEN>200 与 CRC 错丢弃并重新同步。
+- `lib/services/config_client.dart`（新增）：请求串行（`Future` 链），单条 300 ms 超时、设备名/密码 2000 ms、最多 3 次，写入遇 `0x06` 设备忙 250 ms 后重试（最多 3 次，不占超时预算）；错误码（`0x01`–`0x09`）翻成中文；`0x03` 解 TLV、`0x04` 组 TLV；读响应与 `0x05` 通知更新缓存，`0x10`/`0x11` 按实例分键；`reset()` 让挂起请求立刻以 `ConfigOfflineException` 失败。
+- `lib/services/app_state.dart`：`receive()` 改为先 `router.add`，JSON 帧走原解析，配置帧 `flushRx()` 后单独记一条 `[配置] …` 的 RX 并交给 client；新增 `configFrames` / `configErrors` 计数；`_transportConfig` 负责写蓝牙并把请求记成 `[配置] …` 的 TX；断连与切换通道时 `router.reset()` + `config.reset()`。
+- `lib/ui/config_page.dart`（新增）：「设备参数」页，分 LoRa / 对讲 / 蓝牙身份三段，打开自动读全部；LoRa 用 `0x04` 批量写（周期+偏移一起校验），对讲逐条 `0x02`（A/B 指定 INST），A/B 另设「读取 A/B 通道」四条单读，蓝牙身份改动合成一条批量写在二次确认后写入；顶部状态条显示连接状态、成功/失败原因，底部显示协议版本、已读项数、超时与错误次数。
+- 入口：「我的 → 设备参数」（`config-entry`），本机设备详情页右上角「设备参数」按钮（`device-config-action`）。
+- `lib/ui/bluetooth_page.dart`：标题增加「配置 N 帧」，`解析异常` 改用 `router.jsonDrops`。
+
+自动验证：`flutter analyze --fatal-infos --fatal-warnings` 无问题；`flutter test` 112 项全部通过（原 81 项 + 新增 31 项）。
+
+- `test/config_protocol_test.dart`（7 项）：文档第 9 节 8 个示例帧逐字节比对（含请求、响应、通知、错误帧）、小端往返、错误码只在不可打印单字节时成立、单条字节流里 JSON 与两帧配置混排仍各自成立、坏 CRC 后重同步、LEN>200 丢弃、参数表 ID 与范围校验。
+- `test/config_client_test.dart`（17 项）：读版本发帧与缓存、超时重试 3 次、迟到响应被忽略且下一条请求正常、错误码转文案、`0x03` 解 TLV、`0x04` 按 ID 升序组帧并在本地生效、A/B 实例分键、通知更新、读全部的 A/B 落在当前通道且不覆盖 A 通道、读全部的错误帧按出错项报错而不是超时、设备忙自动重试且不占超时预算、批量写拒绝通道参数、名称+密码合成一条批量帧、`reset` 立即失败；AppState 集成三项：JSON 与配置帧粘连时都能解析且日志带 `[配置]`、请求经 `ble.write` 发出并记 TX、断连时不挂住。
+- `test/config_page_test.dart`（7 项）：读全部填表并显示当前通道、A/B 四条单读按 inst 顺序发出并填表、改周期与偏移后批量写、错误码提示（设备忙）、本地校验拦住「偏移大于周期」且不发帧、未连接时只提示不发送、名称与密码合成一条批量帧并在成功后提示。
+
+固件对照（`FreeRTOS_LORA_E77/USER/app_config_protocol.c`、`app_runtime_config.c`、`app_bluetooth.c`）发现并修掉的四处偏差：
+
+1. 整表命令的响应原来按 `CMD+PARAM` 匹配，而固件在 `0x03`/`0x04` 出错时把 PARAM 填成出错项，会被当成无关帧丢掉、最终走成超时；改为这两条命令只按命令码匹配，并保留出错项用于提示。
+2. 读全部的 `0x10`/`0x11` 是「当前通道」的值（固件固定 INST=2），原来写进 A 通道的缓存，会覆盖 A 的真实值；改为落在当前通道，A/B 由「读取 A/B 通道」的 4 条单读取得。
+3. 写 LoRa 参数时射频正在发射会回 `0x06`，原本直接报错；改为写入遇忙 250 ms 后重试，最多 3 次且不消耗超时次数（读命令仍然直接报错）。
+4. 名称和密码原先是两条 `0x02`，而固件在第一条响应发完就复位模块，第二条必然丢；改成一条 `0x04` 带两个 TLV，只复位一次。
+
+真机验证（HONOR PTP-AN10 / Android 17，对讲机 `07622D31_talkie`，序列号与截图见下）：
+
+- 打开「设备参数」自动读整表：**读取全部参数完成：已读取 20 项参数**，周期 10000 ms、偏移 0、普通/救援频率 462/470 MHz、SOS 普通频道带标志、角色普通终端（`docs/device-debug/config-read-all.png`）。
+- 只读行显示固件编译期值：带宽 125 kHz、SF 10、编码率 4/5、前导码 8 符号、当前收发频率 462000000 Hz（`config-read-only.png`）。
+- 「当前通道」显示 信道 1 · 亚音 CTCSS 3；「读取 A/B 通道」后 A = 1/3、B = 1/0，界面提示「读取 A/B 通道完成」（`config-channels.png`）。
+- 改静噪 8 → 10 点「写入对讲参数」：提示 **写入对讲参数完成**，重新读整表仍为 10（`config-write-ok.png`），随后改回 8。
+- 收发页日志把参数帧单独记成 `[配置] …`：`写参数 0x14 静噪 = 08 00 00 00` → `写 静噪 成功`，`写参数 0x10 信道号（B 通道）= 01 00 00 00`，中间夹着正常 JSON 遥测；标题统计 `解析异常 0  配置 24 帧`（`config-log-ab.png`、`config-log-mixed.png`）。
+
+未验证：写设备名/连接密码（会复位模块并断开 BLE）未在真机上执行，只做了单元与界面测试；写完全部参数后未做整机掉电重启确认，Flash 保存由固件 `bsp_config_write_blob` 的返回值代表。
+
 ## 0.1.8 收发页按超时时间合并分包
 
 需求：参考串口助手的「超时时间」机制（截图默认 50 ms），在用户设定的时间窗口内收到的字节算作一包，不要拆成多条 RX 显示。
@@ -170,7 +206,7 @@
 ## 自动验证
 
 - `flutter analyze`：无问题。
-- `flutter test`：51 项通过，包含 `REFERENCE_MBTILES` 指定的真实参考文件导入。
+- `flutter test`：105 项通过（0.2.0 基线），包含 `REFERENCE_MBTILES` 指定的真实参考文件导入。
 - Android release 最终构建成功，`apksigner verify --verbose --print-certs` 通过（v2），`zipalign -c -P 16 4` 通过。最终交付包为 `releases/interphone-0.1.1-android-trial.apk`，大小与 SHA-256 记录在同目录 `interphone-0.1.1-build.json`。
 - 界面预览：`previews/devices.png`、`device-details.png`、`bluetooth.png`、`terminal.png`。已检查 360 px 小屏、1.5 倍文字，以及键盘显示时发送区域的布局。
 

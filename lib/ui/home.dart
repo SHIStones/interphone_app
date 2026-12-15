@@ -6,6 +6,7 @@ import '../domain/telemetry.dart';
 import '../services/app_state.dart';
 import '../services/map_store.dart';
 import 'bluetooth_page.dart';
+import 'config_page.dart';
 import 'deleted_page.dart';
 import 'map_view.dart';
 import 'offline_page.dart';
@@ -439,6 +440,18 @@ class DeviceDetails extends StatelessWidget {
                 onPressed: () => rename(context, record),
                 icon: const Icon(Icons.edit_outlined),
               ),
+            if (record != null && record.id == state.localId)
+              IconButton(
+                key: const Key('device-config-action'),
+                tooltip: '设备参数',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => DeviceConfigPage(state: state),
+                  ),
+                ),
+                icon: const Icon(Icons.tune),
+              ),
           ],
         ),
         body: record == null
@@ -685,6 +698,24 @@ class ProfilePage extends StatelessWidget {
       ),
       const Divider(height: 1),
       ListTile(
+        key: const Key('config-entry'),
+        leading: const Icon(Icons.tune_outlined),
+        title: const Text('设备参数'),
+        subtitle: Text(
+          state.ble.ready
+              ? '读写 LoRa、对讲与蓝牙参数'
+              : '需连接设备；当前${state.ble.connected ? '通道未就绪' : '未连接'}',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => DeviceConfigPage(state: state),
+          ),
+        ),
+      ),
+      const Divider(height: 1),
+      ListTile(
         leading: const Icon(Icons.download_for_offline_outlined),
         title: const Text('离线地图'),
         subtitle: Text('${maps.packs.length} 个地图包'),
@@ -759,7 +790,7 @@ class ProfilePage extends StatelessWidget {
       Padding(
         padding: const EdgeInsets.only(bottom: 16),
         child: Text(
-          '同行对讲 0.1.8',
+          '同行对讲 0.2.0',
           style: const TextStyle(fontSize: 12, color: Color(0xFF7B8798)),
         ),
       ),
