@@ -26,6 +26,7 @@ void main() {
     0x14, 0x04, 0x08, 0x00, 0x00, 0x00,
     0x20, 0x0F, 0x30, 0x36, 0x30, 0x43, 0x33, 0x46, 0x34, 0x34,
     0x5F, 0x74, 0x61, 0x6C, 0x6B, 0x69, 0x65,
+    0x22, 0x04, ...encodeU32(30000),
   ];
 
   /// ListView 懒加载：目标不在树上时先滚到它。
@@ -52,7 +53,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final ble = FakeBle();
-    final state = AppState(ble, ticking: false);
+    final state = AppState(ble, ticking: false, configPacing: false);
     if (connected) await connect(state);
     addTearDown(state.dispose);
     await tester.pumpWidget(MaterialApp(home: DeviceConfigPage(state: state)));
@@ -71,7 +72,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(find.text('读取全部参数完成：已读取 11 项参数'), findsOneWidget);
+    expect(find.text('读取全部参数完成：已读取 12 项参数'), findsOneWidget);
     expect(textOf(tester, 'config-period'), '10000');
     expect(textOf(tester, 'config-freq'), '462000000');
 
@@ -85,6 +86,10 @@ void main() {
 
     await scrollTo(tester, find.byKey(const Key('config-name')));
     expect(textOf(tester, 'config-name'), '060C3F44_talkie');
+
+    await scrollTo(tester, find.byKey(const Key('config-report-period')));
+    expect(textOf(tester, 'config-report-period'), '30000');
+    expect(find.text('1–86400000，默认 30000 · 30 秒'), findsOneWidget);
   });
 
   testWidgets('reads A and B channels through separate requests', (tester) async {
@@ -237,5 +242,70 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.textContaining('写入蓝牙身份完成'), findsOneWidget);
+  });
+
+  testWidgets('writes the Bluetooth report period as one parameter', (tester) async {
+    final state = await openPage(tester);
+    final ble = state.ble as FakeBle;
+    state.receive(encodeConfigResponse(cmd: 0x83, param: 0, data: readAllBody()));
+    await tester.pump();
+    await tester.pump();
+
+    final field = find.byKey(const Key('config-report-period'));
+    await scrollTo(tester, field);
+    await tester.enterText(field, '15000');
+    await tester.pump();
+
+    final button = find.byKey(const Key('config-write-report-period'));
+    await scrollTo(tester, button);
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump();
+
+    // 0x22 是普通数值参数：单条写（0x02）、INST=0、4 字节小端。
+    expect(
+      ble.writes.last,
+      encodeConfigRequest(cmd: 0x02, param: 0x22, data: encodeU32(15000)),
+    );
+
+    state.receive(encodeConfigResponse(cmd: 0x82, param: 0x22));
+    await tester.pump();
+    await tester.pump();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('config-status')),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(find.text('写入蓝牙上报周期完成'), findsOneWidget);
+    expect(state.config.number(0x22), 15000);
+  });
+
+  testWidgets('rejects a report period outside 1–86400000 locally', (tester) async {
+    final state = await openPage(tester);
+    final ble = state.ble as FakeBle;
+    state.receive(encodeConfigResponse(cmd: 0x83, param: 0, data: readAllBody()));
+    await tester.pump();
+    await tester.pump();
+    final before = ble.writes.length;
+
+    final field = find.byKey(const Key('config-report-period'));
+    await scrollTo(tester, field);
+    await tester.enterText(field, '0');
+    final button = find.byKey(const Key('config-write-report-period'));
+    await scrollTo(tester, button);
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump();
+
+    expect(ble.writes, hasLength(before), reason: '本地校验失败不应发帧');
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('config-status')),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(find.text('「蓝牙上报周期」不能小于 1'), findsOneWidget);
   });
 }

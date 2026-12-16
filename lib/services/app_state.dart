@@ -76,9 +76,18 @@ class DeletedDevice {
 }
 
 class AppState extends ChangeNotifier {
-  AppState(this.ble, {bool ticking = true}) {
+  /// [configPacing] 打开时，写参数前会等设备 Flash 收尾并探一次在线状态；
+  /// 界面测试里可以关掉，让帧序固定。
+  AppState(this.ble, {bool ticking = true, bool configPacing = true}) {
     ble.addListener(_linkChanged);
     _incoming = ble.incoming.stream.listen(receive);
+    config = ConfigClient(
+      transport: _transportConfig,
+      probeBeforeWrite: configPacing,
+      writeSettleDelay: configPacing
+          ? const Duration(milliseconds: 350)
+          : Duration.zero,
+    );
     if (ticking) {
       _ticker = Timer.periodic(
         const Duration(seconds: 10),
@@ -94,7 +103,7 @@ class AppState extends ChangeNotifier {
   final BleFrameRouter router = BleFrameRouter();
 
   /// 参数配置客户端，读写都走同一条蓝牙透传。
-  late final ConfigClient config = ConfigClient(transport: _transportConfig);
+  late final ConfigClient config;
 
   final StringBuffer _rxText = StringBuffer();
   late ByteConversionSink _rxUtf8 = _newUtf8Sink();

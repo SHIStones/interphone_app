@@ -28,7 +28,8 @@ class ConfigTimeoutException implements Exception {
 
   @override
   String toString() =>
-      '设备没有应答「${configParamName(param)}」，已重发 ${attempts - 1} 次';
+      '设备没有应答「${configParamName(param)}」，已重发 ${attempts - 1} 次'
+      '（对讲机长时间不应答时，重新上电再试）';
 }
 
 class ConfigOfflineException implements Exception {
@@ -37,34 +38,60 @@ class ConfigOfflineException implements Exception {
   String toString() => '请先连接蓝牙并启用收发通道';
 }
 
-/// 参数配置客户端：请求串行、按 300 ms 超时重发（设备名/密码 2000 ms），
-/// 最多 3 次尝试；响应和通知都会更新本地参数缓存。
+/// 参数配置客户端：请求串行、按 300 ms 超时重发（写入 2500 ms，设备名/密码
+/// 3000 ms），读最多 3 次、写最多 2 次；响应和通知都会更新本地参数缓存。
 ///
 /// 与固件 `app_config_protocol.c` 的约定一致的地方：
 /// - 设备一次只解析一帧请求，必须先收到上一条响应再发下一条，所以这里串行；
+/// - 写参数要落 Flash 再`bsp_config_save`，部分机器（固件实测 07621BE2）单次
+///   提交超过 1 秒才回响应，所以写命令的超时预算远大于读命令，且少重发一次，
+///   避免同一份写入被重复提交；
 /// - 写 LoRa 参数时如果射频正在发射，设备回 `0x06` 设备忙——这不是错误，等
-///   一个发射周期过去再发一次就行，所以对忙单独重试，不占用 3 次超时预算；
+///   一个发射周期过去再发一次就行，所以对忙单独重试，不占用超时次数；
 /// - 「读全部」「写多个」的错误响应里 PARAM 填的是出错的那一项，不是请求里的
 ///   0，所以这两条命令只按命令码匹配响应。
 class ConfigClient extends ChangeNotifier {
   ConfigClient({
     required this.transport,
     this.readTimeout = const Duration(milliseconds: 300),
-    this.identityTimeout = const Duration(seconds: 2),
+    this.writeTimeout = const Duration(milliseconds: 2500),
+    this.identityTimeout = const Duration(seconds: 3),
     this.maxAttempts = 3,
+    this.maxWriteAttempts = 2,
     this.maxBusyRetries = 3,
     this.busyRetryDelay = const Duration(milliseconds: 250),
+    this.resyncFrames = 30,
+    this.resyncDelay = const Duration(milliseconds: 300),
+    this.writeSettleDelay = const Duration(milliseconds: 350),
+    this.probeBeforeWrite = true,
     this.onLog,
   });
 
   final Future<void> Function(List<int> bytes) transport;
   final Duration readTimeout;
+
+  /// 写命令的超时：设备要先写 Flash 再回帧，慢的机器要 1 秒以上。
+  final Duration writeTimeout;
   final Duration identityTimeout;
   final int maxAttempts;
+  final int maxWriteAttempts;
 
   /// 设备回「忙」时最多再试几次，每次间隔 [busyRetryDelay]。
   final int maxBusyRetries;
   final Duration busyRetryDelay;
+
+  /// 失败后唤醒设备解析器用：连发几条重同步帧，再等 [resyncDelay]。
+  final int resyncFrames;
+  final Duration resyncDelay;
+
+  /// 每条写命令之间的间隔：设备刚写完 Flash 时串口字节会被丢掉。
+  final Duration writeSettleDelay;
+
+  /// 写参数前是否先探一次在线状态（测试里可关）。
+  final bool probeBeforeWrite;
+
+  /// 触发过几次重同步，方便在状态栏上看到设备「卡住又被拉回来」。
+  int resyncs = 0;
 
   /// 便于把请求/响应写进收发页日志。
   final void Function(String direction, String text)? onLog;
@@ -83,8 +110,37 @@ class ConfigClient extends ChangeNotifier {
   int? _pendingCmd;
   int? _pendingParam;
 
-  Duration _timeoutFor(int param) =>
-      param == 0x20 || param == 0x21 ? identityTimeout : readTimeout;
+  static bool _isWriteCmd(int cmd) =>
+      cmd == configWrite || cmd == configWriteMany;
+
+  Duration _timeoutFor(int param, int cmd) {
+    if (param == 0x20 || param == 0x21) return identityTimeout;
+    return _isWriteCmd(cmd) ? writeTimeout : readTimeout;
+  }
+
+  int _attemptsFor(int cmd) => _isWriteCmd(cmd) ? maxWriteAttempts : maxAttempts;
+
+  /// 唤醒设备解析器用的重同步帧：一条 7 字节的「读全部」。
+  static final List<int> _resyncFrame = encodeConfigRequest(
+    cmd: configReadAll,
+    param: 0,
+  );
+
+  /// 设备解析器卡在「还差 N 个数据字节」时，只有再灌进足够字节才会走完这帧、
+  /// 校验失败、退回等帧头。DATA 上限 200，所以连发 [resyncFrames] 条
+  /// （7 字节 × 30 = 210）一定能把卡住的帧冲干净，剩下的条数会被正常解析。
+  Future<void> _resync() async {
+    for (var index = 0; index < resyncFrames; index++) {
+      try {
+        await transport(_resyncFrame);
+      } catch (_) {
+        return;
+      }
+    }
+    if (resyncDelay > Duration.zero) {
+      await Future<void>.delayed(resyncDelay);
+    }
+  }
 
   bool get hasData => values.isNotEmpty;
 
@@ -111,6 +167,9 @@ class ConfigClient extends ChangeNotifier {
     required int param,
     int inst = 0,
     List<int> data = const [],
+    int? attemptsCap,
+    Duration? timeoutCap,
+    bool resyncOnFailure = true,
   }) => _serialize(() async {
     final frame = encodeConfigRequest(
       cmd: cmd,
@@ -119,10 +178,22 @@ class ConfigClient extends ChangeNotifier {
       data: data,
     );
     Object? lastFailure;
-    var attemptsLeft = maxAttempts;
+    var attemptsLeft = attemptsCap ?? _attemptsFor(cmd);
+    final timeout = timeoutCap ?? _timeoutFor(param, cmd);
     var attempts = 0;
     var busyRetries = 0;
-    while (attemptsLeft > 0) {
+    var resynced = false;
+    while (true) {
+      if (attemptsLeft <= 0) {
+        // 设备一直不回：多半是它的解析器停在「还差 N 个字节」的半帧上，
+        // 灌一段重同步帧把它推回帧头，再给一次机会（每次请求只做一次）。
+        if (resynced || !resyncOnFailure) break;
+        resynced = true;
+        resyncs++;
+        await _resync();
+        attemptsLeft = 1;
+        continue;
+      }
       attempts++;
       requests++;
       final completer = Completer<ConfigFrame>();
@@ -137,7 +208,7 @@ class ConfigClient extends ChangeNotifier {
       }
       final ConfigFrame response;
       try {
-        response = await completer.future.timeout(_timeoutFor(param));
+        response = await completer.future.timeout(timeout);
       } on TimeoutException {
         _clearPending();
         timeouts++;
@@ -148,7 +219,7 @@ class ConfigClient extends ChangeNotifier {
       _clearPending();
       final code = response.errorCode;
       if (code == null) return response;
-      final isWrite = cmd == configWrite || cmd == configWriteMany;
+      final isWrite = _isWriteCmd(cmd);
       if (code == 0x06 && isWrite && busyRetries < maxBusyRetries) {
         // 正在发射，等一个短窗口再发；这次不算超时次数。
         busyRetries++;
@@ -259,10 +330,68 @@ class ConfigClient extends ChangeNotifier {
   }
 
 
+  /// 写命令前的准备：先等上一条 Flash 保存收尾，再探一次设备是否在线。
+  ///
+  /// 一次写入要擦写 Flash，期间串口来字节会被丢掉，设备的解析器可能停在半帧
+  /// 上；立刻发下一条写命令就等于丢进黑洞。这里先读一次协议版本确认设备已
+  /// 恢复（顺便把卡住的半帧冲掉），再发真正的写命令。
+  Future<void> _prepareWrite() async {
+    if (!probeBeforeWrite) return;
+    if (writeSettleDelay > Duration.zero) {
+      await Future<void>.delayed(writeSettleDelay);
+    }
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await _request(
+          cmd: configRead,
+          param: 0x00,
+          attemptsCap: 1,
+          timeoutCap: readTimeout,
+          resyncOnFailure: false,
+        );
+        return;
+      } on ConfigTimeoutException {
+        if (attempt == 1) rethrow;
+        resyncs++;
+        await _resync();
+      }
+    }
+  }
+
   /// 写单个参数（0x02）。成功后把写入值放进缓存，界面不必再读一次。
+  ///
+  /// 有的机器写完 Flash 很久才回帧，超时之后其实脚本已经落盘。这种情况用
+  /// 一次读回确认：值一致就当写入成功，[status] 说明「设备未回执」，界面
+  /// 不会把已经生效的写入报成失败。
   Future<void> write(int param, List<int> data, {int inst = 0}) async {
-    await _request(cmd: configWrite, param: param, inst: inst, data: data);
+    await _prepareWrite();
+    try {
+      await _request(cmd: configWrite, param: param, inst: inst, data: data);
+    } on ConfigTimeoutException {
+      if (!await _confirm(param, inst, data)) rethrow;
+      status = '写入已生效（设备未回执，按读回确认）';
+      notifyListeners();
+      return;
+    }
     _apply(param, inst, data);
+    status = '';
+  }
+
+  /// 写超时后读回该参数，与待写入的值比对。
+  Future<bool> _confirm(int param, int inst, List<int> data) async {
+    try {
+      await _request(
+        cmd: configRead,
+        param: param,
+        inst: inst,
+        attemptsCap: 1,
+        timeoutCap: writeTimeout,
+      );
+    } catch (_) {
+      return false;
+    }
+    final value = this.value(param, inst: inst);
+    return value != null && listEquals(value.bytes, data);
   }
 
   Future<void> writeNumber(int param, int value, {int inst = 0}) =>
@@ -295,10 +424,38 @@ class ConfigClient extends ChangeNotifier {
         ..add(value.length)
         ..addAll(value);
     }
-    await _request(cmd: configWriteMany, param: 0, data: data);
+    await _prepareWrite();
+    try {
+      await _request(cmd: configWriteMany, param: 0, data: data);
+    } on ConfigTimeoutException {
+      if (!await _confirmAll(entries)) rethrow;
+      status = '写入已生效（设备未回执，按读回确认）';
+      notifyListeners();
+      return;
+    }
     for (final id in sorted) {
       _apply(id, 0, entries[id]!);
     }
+    status = '';
+  }
+
+  /// 批量写超时后整表读回一次，逐项比对。
+  Future<bool> _confirmAll(Map<int, List<int>> entries) async {
+    try {
+      await _request(
+        cmd: configReadAll,
+        param: 0,
+        attemptsCap: 1,
+        timeoutCap: writeTimeout,
+      );
+    } catch (_) {
+      return false;
+    }
+    for (final entry in entries.entries) {
+      final value = values[key(entry.key, 0)];
+      if (value == null || !listEquals(value.bytes, entry.value)) return false;
+    }
+    return true;
   }
 
   /// 断连、重连或切换通道时调用：丢弃缓存并让等待中的请求立刻失败。

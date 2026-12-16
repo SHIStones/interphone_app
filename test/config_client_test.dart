@@ -24,6 +24,8 @@ void main() {
     readTimeout: timeout,
     identityTimeout: timeout * 2,
     maxAttempts: 3,
+    probeBeforeWrite: false,
+    writeSettleDelay: Duration.zero,
   );
 
   test('read sends the documented frame and caches the answer', () async {
@@ -43,13 +45,17 @@ void main() {
     client.dispose();
   });
 
-  test('request times out and is retried three times', () async {
+  test('request times out, is retried, then resynced before giving up', () async {
     final writes = <List<int>>[];
     final client = buildClient(writes, timeout: const Duration(milliseconds: 15));
 
     await expectLater(client.readVersion(), throwsA(isA<ConfigTimeoutException>()));
-    expect(writes, hasLength(3));
-    expect(client.timeouts, 3);
+    // 3 次超时 + 30 条重同步帧 + 复位后再给 1 次机会。
+    expect(writes, hasLength(3 + 30 + 1));
+    expect(writes.take(3).every((frame) => frame[2] == 0x01), isTrue);
+    expect(writes.skip(3).take(30).every((frame) => frame[2] == 0x03), isTrue);
+    expect(client.resyncs, 1);
+    expect(client.timeouts, 4);
     client.dispose();
   });
 
@@ -245,6 +251,8 @@ void main() {
       readTimeout: const Duration(milliseconds: 60),
       maxAttempts: 1,
       busyRetryDelay: const Duration(milliseconds: 5),
+      probeBeforeWrite: false,
+      writeSettleDelay: Duration.zero,
     );
 
     await client.writeNumber(0x01, 12000);
@@ -286,6 +294,97 @@ void main() {
     await pending;
     expect(client.text(0x20), '07622D31_talkie');
     expect(client.text(0x21), '123456');
+    client.dispose();
+  });
+
+  test('write that only lands silently is confirmed by reading back', () async {
+    final writes = <List<int>>[];
+    late ConfigClient client;
+    client = ConfigClient(
+      transport: (bytes) async {
+        writes.add(List<int>.of(bytes));
+        // 写命令一直不回；读回请求立刻用新值应答，模拟「已经落盘但没回执」。
+        if (bytes[2] == 0x01) {
+          scheduleMicrotask(
+            () => client.handleFrame(
+              const ConfigFrame(cmd: 0x81, param: 0x14, inst: 0, data: [10, 0, 0, 0]),
+            ),
+          );
+        }
+      },
+      writeTimeout: const Duration(milliseconds: 20),
+      maxWriteAttempts: 1,
+      probeBeforeWrite: false,
+      writeSettleDelay: Duration.zero,
+    );
+
+    await client.write(0x14, encodeU32(10));
+    expect(client.status, contains('未回执'));
+    expect(writes.first, encodeConfigRequest(cmd: 0x02, param: 0x14, data: encodeU32(10)));
+    expect(writes.last, encodeConfigRequest(cmd: 0x01, param: 0x14));
+    expect(client.number(0x14), 10);
+    client.dispose();
+  });
+
+  test('a write is preceded by a liveness probe', () async {
+    final writes = <List<int>>[];
+    late ConfigClient client;
+    client = ConfigClient(
+      transport: (bytes) async {
+        writes.add(List<int>.of(bytes));
+        scheduleMicrotask(() {
+          if (bytes[2] == 0x01 && bytes[3] == 0x00) {
+            client.handleFrame(
+              const ConfigFrame(cmd: 0x81, param: 0x00, inst: 0, data: [1, 0, 0, 0]),
+            );
+          } else if (bytes[2] == 0x02) {
+            client.handleFrame(
+              const ConfigFrame(cmd: 0x82, param: 0x12, inst: 0),
+            );
+          }
+        });
+      },
+      writeTimeout: const Duration(milliseconds: 20),
+      probeBeforeWrite: true,
+      writeSettleDelay: Duration.zero,
+    );
+
+    await client.write(0x12, encodeU32(1));
+    expect(writes.map((frame) => frame[2]), [0x01, 0x02]);
+    client.dispose();
+  });
+
+  test('write that neither answers nor reads back still times out', () async {
+    final writes = <List<int>>[];
+    late ConfigClient client;
+    client = ConfigClient(
+      transport: (bytes) async {
+        writes.add(List<int>.of(bytes));
+        // 读回拿到的是旧值，说明写入没有生效。
+        if (bytes[2] == 0x01) {
+          scheduleMicrotask(
+            () => client.handleFrame(
+              const ConfigFrame(cmd: 0x81, param: 0x14, inst: 0, data: [8, 0, 0, 0]),
+            ),
+          );
+        }
+      },
+      writeTimeout: const Duration(milliseconds: 20),
+      maxWriteAttempts: 1,
+      probeBeforeWrite: false,
+      writeSettleDelay: Duration.zero,
+    );
+
+    await expectLater(
+      client.write(0x14, encodeU32(10)),
+      throwsA(isA<ConfigTimeoutException>()),
+    );
+    // 写一次、30 条重同步帧、复位后再写一次，最后读回确认拿到的是旧值。
+    expect(writes.first[2], 0x02);
+    expect(writes.skip(1).take(30).every((frame) => frame[2] == 0x03), isTrue);
+    expect(writes[31][2], 0x02);
+    expect(writes.last[2], 0x01);
+    expect(client.number(0x14), 8);
     client.dispose();
   });
 

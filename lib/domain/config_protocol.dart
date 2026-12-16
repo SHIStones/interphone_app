@@ -524,6 +524,16 @@ const List<ConfigParam> configParams = [
     maxLength: 6,
     note: '留空表示关闭认证并清除密码；写入后同样会断开蓝牙。',
   ),
+  ConfigParam(
+    id: 0x22,
+    name: '蓝牙上报周期',
+    kind: ConfigKind.number,
+    min: 1,
+    max: 86400000,
+    unit: ' ms',
+    note: '未定位时所有模式及定位后 PERIODIC 模式的 JSON 上报周期，默认 30000 ms；'
+        '写入后立即生效并保存到独立键 bt_report，不复位蓝牙模块。',
+  ),
 ];
 
 final Map<int, ConfigParam> _configIndex = {

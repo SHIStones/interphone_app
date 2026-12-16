@@ -28,6 +28,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
   late final TextEditingController squelch;
   late final TextEditingController name;
   late final TextEditingController password;
+  late final TextEditingController reportPeriod;
 
   int sosPlan = 0;
   int role = 0;
@@ -54,6 +55,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     squelch = _controller(0x14);
     name = _controller(0x20);
     password = _controller(0x21);
+    reportPeriod = _controller(0x22);
     for (final controller in [
       period,
       offset,
@@ -67,6 +69,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       squelch,
       name,
       password,
+      reportPeriod,
     ]) {
       controller.addListener(_markDirty);
     }
@@ -117,6 +120,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     number(0x14, squelch);
     text(0x20, name);
     text(0x21, password);
+    number(0x22, reportPeriod);
     sosPlan = client.number(0x05) ?? sosPlan;
     role = client.number(0x06) ?? role;
     beep = (client.number(0x12) ?? (beep ? 1 : 0)) == 1;
@@ -139,6 +143,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       squelch,
       name,
       password,
+      reportPeriod,
     ]) {
       controller.dispose();
     }
@@ -164,6 +169,9 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     } on ConfigOfflineException catch (exception) {
       error = true;
       failure = '$exception';
+    } on FormatException catch (exception) {
+      error = true;
+      failure = exception.message.toString();
     } catch (exception) {
       error = true;
       failure = '操作失败：$exception';
@@ -261,9 +269,54 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       await one(0x11, toneA, 0);
       await one(0x10, channelB, 1);
       await one(0x11, toneB, 1);
-      await client.writeNumber(0x12, beep ? 1 : 0);
-      await one(0x14, squelch, 0);
+      await voiceExtras(beep, squelch);
     });
+  }
+
+  /// 0x12 按键提示音和 0x14 静噪都是 inst=0 的普通参数，合成一条批量写
+  /// （0x04）：设备只做一次 Flash 保存，就少一次「刚写完 Flash 不应字节」
+  /// 的窗口，真机上这两条逐条写最容易丢。
+  Future<void> voiceExtras(
+    bool beep,
+    TextEditingController squelchController,
+  ) async {
+    final batch = <int, List<int>>{0x12: encodeU32(beep ? 1 : 0)};
+    final text = squelchController.text.trim();
+    if (text.isNotEmpty) {
+      final param = configParam(0x14)!;
+      final value = int.tryParse(text);
+      if (value == null) throw FormatException('「${param.name}」要填整数');
+      final reason = param.validate(value);
+      if (reason != null) throw FormatException('「${param.name}」$reason');
+      batch[0x14] = encodeU32(value);
+    }
+    await client.writeMany(batch);
+  }
+
+  /// 0x22 蓝牙上报周期：只改 MCU 侧的 JSON 上报定时，保存到独立键 bt_report，
+  /// 不复位蓝牙模块、不断开连接，写完即可直接观察上报间隔变化。
+  Future<void> _writeReportPeriod() async {
+    final param = configParam(0x22)!;
+    final text = reportPeriod.text.trim();
+    final value = int.tryParse(text);
+    if (value == null) {
+      setState(() {
+        messageIsError = true;
+        message = text.isEmpty
+            ? '「${param.name}」不能为空（1–86400000 ms）'
+            : '「${param.name}」要填整数';
+      });
+      return;
+    }
+    final reason = param.validate(value);
+    if (reason != null) {
+      setState(() {
+        messageIsError = true;
+        message = '「${param.name}」$reason';
+      });
+      return;
+    }
+    await _run('写入蓝牙上报周期', () => client.writeNumber(0x22, value));
   }
 
   Future<void> _writeBluetooth() async {
@@ -344,6 +397,14 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     final value = int.tryParse(text.trim());
     if (value == null) return '';
     return '${(value / 1000000).toStringAsFixed(3)} MHz';
+  }
+
+  /// 把毫秒周期换算成秒显示在输入框下方，避免把 30000 看成 30000 秒。
+  String _seconds(String text) {
+    final value = int.tryParse(text.trim());
+    if (value == null || value < 1000) return '';
+    if (value % 1000 == 0) return '${value ~/ 1000} 秒';
+    return '${(value / 1000).toStringAsFixed(1)} 秒';
   }
 
   @override
@@ -516,6 +577,28 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                   key: const Key('config-write-voice'),
                   onPressed: busy ? null : _writeVoice,
                   child: const Text('写入对讲参数'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            _section(
+              title: '蓝牙上报周期',
+              note: '未定位时所有模式、定位后 PERIODIC 模式下，设备经蓝牙上报 JSON 的间隔。'
+                  '写入后立即生效并保存到独立键 bt_report，不修改蓝牙模块、不断开连接。',
+              children: [
+                _numberField(
+                  'config-report-period',
+                  reportPeriod,
+                  0x22,
+                  '上报周期（毫秒）',
+                  '1–86400000，默认 30000',
+                  helper: _seconds(reportPeriod.text),
+                ),
+                const SizedBox(height: 4),
+                FilledButton.tonal(
+                  key: const Key('config-write-report-period'),
+                  onPressed: busy ? null : _writeReportPeriod,
+                  child: const Text('写入上报周期'),
                 ),
               ],
             ),

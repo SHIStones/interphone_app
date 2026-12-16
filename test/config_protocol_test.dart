@@ -135,7 +135,7 @@ void main() {
     expect(configParams.map((param) => param.id).toSet(), {
       0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, //
       0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x10, 0x11, 0x12, //
-      0x13, 0x14, 0x20, 0x21,
+      0x13, 0x14, 0x20, 0x21, 0x22,
     });
     expect(configParam(0x01)!.validate(10000), isNull);
     expect(configParam(0x01)!.validate(10300), contains('500'));
@@ -146,5 +146,12 @@ void main() {
     expect(configParam(0x11)!.describe(encodeU32(12)), 'CTCSS 12');
     expect(configParam(0x13)!.describe(encodeU32(1)), '中国');
     expect(configParam(0x20)!.describe('060C3F44_talkie'.codeUnits), '060C3F44_talkie');
+    // 0x22 蓝牙上报周期：1–86400000 ms，超出范围在本地拦下。
+    expect(configParam(0x22)!.validate(1), isNull);
+    expect(configParam(0x22)!.validate(86400000), isNull);
+    expect(configParam(0x22)!.validate(0), contains('1'));
+    expect(configParam(0x22)!.validate(86400001), contains('86400000'));
+    expect(configParam(0x22)!.describe(encodeU32(30000)), '30000 ms');
+    expect(describeConfigValue(0x22, encodeU32(15000)), '15000 ms');
   });
 }
