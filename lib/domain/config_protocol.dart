@@ -173,7 +173,8 @@ List<int> encodeConfigNotification({
   required int param,
   int inst = 0,
   List<int> data = const [],
-}) => _encodeFromDevice(cmd: configNotify, param: param, inst: inst, data: data);
+}) =>
+    _encodeFromDevice(cmd: configNotify, param: param, inst: inst, data: data);
 
 List<int> _encodeFromDevice({
   required int cmd,
@@ -213,7 +214,11 @@ String describeConfigRequest(List<int> frame) {
   final inst = frame[4];
   final data = frame.sublist(6, frame.length - 1);
   final name = configParamName(param);
-  final instance = inst == 1 ? '（B 通道）' : inst == 2 ? '（当前通道）' : '';
+  final instance = inst == 1
+      ? '（B 通道）'
+      : inst == 2
+      ? '（当前通道）'
+      : '';
   switch (cmd) {
     case configRead:
       return '读参数 0x${param.toRadixString(16).padLeft(2, '0')} $name$instance';
@@ -243,7 +248,9 @@ int _countTlv(List<int> data) {
 String describeConfigResponse(ConfigFrame frame) {
   final name = configParamName(frame.param);
   final code = frame.errorCode;
-  if (code != null) return '错误 0x${code.toRadixString(16).padLeft(2, '0')} ${configErrorText[code] ?? ''}（$name）';
+  if (code != null) {
+    return '错误 0x${code.toRadixString(16).padLeft(2, '0')} ${configErrorText[code] ?? ''}（$name）';
+  }
   if (frame.isNotification) {
     return '参数变更 $name = ${describeConfigValue(frame.param, frame.data)}';
   }
@@ -317,7 +324,9 @@ class ConfigParam {
 
   String describe(List<int> data) {
     if (kind == ConfigKind.text) {
-      final text = String.fromCharCodes(data.where((b) => b >= 0x20 && b <= 0x7E));
+      final text = String.fromCharCodes(
+        data.where((b) => b >= 0x20 && b <= 0x7E),
+      );
       return text.isEmpty ? '（空）' : text;
     }
     if (data.length != configNumberBytes) return hexBytes(data);
@@ -380,7 +389,7 @@ const List<ConfigParam> configParams = [
     min: 150000000,
     max: 960000000,
     unit: ' Hz',
-    note: '同频道设备必须一致，默认 462000000 Hz。',
+    note: '普通频道通信使用的频率；同频道设备必须一致，默认 462000000 Hz。',
   ),
   ConfigParam(
     id: 0x04,
@@ -389,7 +398,7 @@ const List<ConfigParam> configParams = [
     min: 150000000,
     max: 960000000,
     unit: ' Hz',
-    note: 'SOS 专用方案与救援接收机使用，默认 470000000 Hz。',
+    note: '仅专用频道 SOS 方案或救援接收机使用；普通频道模式不使用，默认 470000000 Hz。',
   ),
   ConfigParam(
     id: 0x05,
@@ -531,7 +540,8 @@ const List<ConfigParam> configParams = [
     min: 1,
     max: 86400000,
     unit: ' ms',
-    note: '未定位时所有模式及定位后 PERIODIC 模式的 JSON 上报周期，默认 30000 ms；'
+    note:
+        '未定位时所有模式及定位后 PERIODIC 模式的 JSON 上报周期，默认 30000 ms；'
         '写入后立即生效并保存到独立键 bt_report，不复位蓝牙模块。',
   ),
 ];
@@ -542,7 +552,8 @@ final Map<int, ConfigParam> _configIndex = {
 
 ConfigParam? configParam(int id) => _configIndex[id];
 
-String configParamName(int id) => _configIndex[id]?.name ?? '0x${id.toRadixString(16).padLeft(2, '0')}';
+String configParamName(int id) =>
+    _configIndex[id]?.name ?? '0x${id.toRadixString(16).padLeft(2, '0')}';
 
 /// 把收到的字节流分流成 JSON 遥测与配置帧。
 ///

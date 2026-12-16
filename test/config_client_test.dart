@@ -24,6 +24,7 @@ void main() {
     readTimeout: timeout,
     identityTimeout: timeout * 2,
     maxAttempts: 3,
+    resyncDelay: const Duration(milliseconds: 1),
     probeBeforeWrite: false,
     writeSettleDelay: Duration.zero,
   );
@@ -45,33 +46,54 @@ void main() {
     client.dispose();
   });
 
-  test('request times out, is retried, then resynced before giving up', () async {
-    final writes = <List<int>>[];
-    final client = buildClient(writes, timeout: const Duration(milliseconds: 15));
+  test(
+    'request retries, waits for parser recovery, then gets one final try',
+    () async {
+      final writes = <List<int>>[];
+      final client = buildClient(
+        writes,
+        timeout: const Duration(milliseconds: 15),
+      );
 
-    await expectLater(client.readVersion(), throwsA(isA<ConfigTimeoutException>()));
-    // 3 次超时 + 30 条重同步帧 + 复位后再给 1 次机会。
-    expect(writes, hasLength(3 + 30 + 1));
-    expect(writes.take(3).every((frame) => frame[2] == 0x01), isTrue);
-    expect(writes.skip(3).take(30).every((frame) => frame[2] == 0x03), isTrue);
-    expect(client.resyncs, 1);
-    expect(client.timeouts, 4);
-    client.dispose();
-  });
+      await expectLater(
+        client.readVersion(),
+        throwsA(isA<ConfigTimeoutException>()),
+      );
+      expect(writes, hasLength(4));
+      expect(writes.every((frame) => frame[2] == 0x01), isTrue);
+      expect(client.resyncs, 1);
+      expect(client.timeouts, 4);
+      client.dispose();
+    },
+  );
 
-  test('late response after a timeout is ignored, next request still works', () async {
-    final writes = <List<int>>[];
-    final client = buildClient(writes, timeout: const Duration(milliseconds: 15));
-    await expectLater(client.readVersion(), throwsA(isA<ConfigTimeoutException>()));
+  test(
+    'late response after a timeout is ignored, next request still works',
+    () async {
+      final writes = <List<int>>[];
+      final client = buildClient(
+        writes,
+        timeout: const Duration(milliseconds: 15),
+      );
+      await expectLater(
+        client.readVersion(),
+        throwsA(isA<ConfigTimeoutException>()),
+      );
 
-    final second = client.read(0x01);
-    await microtasks();
-    client.handleFrame(
-      const ConfigFrame(cmd: 0x81, param: 0x01, inst: 0, data: [0x10, 0x27, 0, 0]),
-    );
-    expect((await second)?.number, 10000);
-    client.dispose();
-  });
+      final second = client.read(0x01);
+      await microtasks();
+      client.handleFrame(
+        const ConfigFrame(
+          cmd: 0x81,
+          param: 0x01,
+          inst: 0,
+          data: [0x10, 0x27, 0, 0],
+        ),
+      );
+      expect((await second)?.number, 10000);
+      client.dispose();
+    },
+  );
 
   test('error response becomes a message with the error code', () async {
     final writes = <List<int>>[];
@@ -180,6 +202,76 @@ void main() {
     client.dispose();
   });
 
+  test('late A reply cannot substitute for the requested B tone', () async {
+    final client = buildClient([]);
+    final pending = client.read(0x11, inst: 1);
+    await microtasks();
+    client.handleFrame(
+      ConfigFrame(cmd: 0x81, param: 0x11, inst: 0, data: encodeU32(5)),
+    );
+    await microtasks();
+    expect(client.unsolicitedFrames, 1);
+    client.handleFrame(
+      ConfigFrame(cmd: 0x81, param: 0x11, inst: 1, data: encodeU32(8)),
+    );
+    expect((await pending)?.number, 8);
+    client.dispose();
+  });
+
+  test('empty number reply cannot fall back to a stale value', () async {
+    final client = buildClient([]);
+    client.handleFrame(
+      ConfigFrame(cmd: 0x05, param: 0x22, inst: 0, data: encodeU32(30000)),
+    );
+    final pending = client.read(0x22);
+    await microtasks();
+    client.handleFrame(const ConfigFrame(cmd: 0x81, param: 0x22, inst: 0));
+    await microtasks();
+    client.handleFrame(
+      ConfigFrame(cmd: 0x81, param: 0x22, inst: 0, data: encodeU32(15000)),
+    );
+    expect((await pending)?.number, 15000);
+    client.dispose();
+  });
+
+  test('reset during the flash delay aborts a prepared write', () async {
+    final writes = <List<int>>[];
+    final client = ConfigClient(
+      transport: (frame) async => writes.add(frame),
+      writeSettleDelay: const Duration(milliseconds: 5),
+    );
+    final pending = client.writeNumber(0x22, 15000);
+    client.reset();
+    await expectLater(pending, throwsA(isA<ConfigOfflineException>()));
+    expect(writes, isEmpty);
+    client.dispose();
+  });
+
+  test('empty text read clears a previously configured password', () async {
+    final writes = <List<int>>[];
+    final client = buildClient(writes);
+    client.handleFrame(
+      const ConfigFrame(
+        cmd: 0x81,
+        param: 0x21,
+        inst: 0,
+        data: [0x31, 0x32, 0x33],
+      ),
+    );
+    expect(client.text(0x21), '123');
+
+    final pending = client.read(0x21);
+    await microtasks();
+    expect(writes.last, encodeConfigRequest(cmd: configRead, param: 0x21));
+    client.handleFrame(
+      const ConfigFrame(cmd: 0x81, param: 0x21, inst: 0, data: []),
+    );
+
+    expect((await pending)?.text, '');
+    expect(client.text(0x21), '');
+    client.dispose();
+  });
+
   test('read all keeps channel pairs under the current instance', () async {
     final writes = <List<int>>[];
     final client = buildClient(writes);
@@ -227,41 +319,44 @@ void main() {
     client.dispose();
   });
 
-  test('a busy device is retried without spending the timeout budget', () async {
-    final writes = <List<int>>[];
-    late ConfigClient client;
-    client = ConfigClient(
-      transport: (bytes) async {
-        writes.add(List<int>.of(bytes));
-        final attempt = writes.length;
-        // 前两次设备正在发射，回 0x06；第三次正常应答。
-        scheduleMicrotask(() {
-          client.handleFrame(
-            attempt <= 2
-                ? const ConfigFrame(
-                    cmd: 0x82,
-                    param: 0x01,
-                    inst: 0,
-                    data: [0x06],
-                  )
-                : const ConfigFrame(cmd: 0x82, param: 0x01, inst: 0),
-          );
-        });
-      },
-      readTimeout: const Duration(milliseconds: 60),
-      maxAttempts: 1,
-      busyRetryDelay: const Duration(milliseconds: 5),
-      probeBeforeWrite: false,
-      writeSettleDelay: Duration.zero,
-    );
+  test(
+    'a busy device is retried without spending the timeout budget',
+    () async {
+      final writes = <List<int>>[];
+      late ConfigClient client;
+      client = ConfigClient(
+        transport: (bytes) async {
+          writes.add(List<int>.of(bytes));
+          final attempt = writes.length;
+          // 前两次设备正在发射，回 0x06；第三次正常应答。
+          scheduleMicrotask(() {
+            client.handleFrame(
+              attempt <= 2
+                  ? const ConfigFrame(
+                      cmd: 0x82,
+                      param: 0x01,
+                      inst: 0,
+                      data: [0x06],
+                    )
+                  : const ConfigFrame(cmd: 0x82, param: 0x01, inst: 0),
+            );
+          });
+        },
+        readTimeout: const Duration(milliseconds: 60),
+        maxAttempts: 1,
+        busyRetryDelay: const Duration(milliseconds: 5),
+        probeBeforeWrite: false,
+        writeSettleDelay: Duration.zero,
+      );
 
-    await client.writeNumber(0x01, 12000);
-    expect(writes, hasLength(3));
-    expect(client.busyResponses, 2);
-    expect(client.timeouts, 0);
-    expect(client.number(0x01), 12000);
-    client.dispose();
-  });
+      await client.writeNumber(0x01, 12000);
+      expect(writes, hasLength(3));
+      expect(client.busyResponses, 2);
+      expect(client.timeouts, 0);
+      expect(client.number(0x01), 12000);
+      client.dispose();
+    },
+  );
 
   test('batch write refuses channel parameters', () async {
     final writes = <List<int>>[];
@@ -274,28 +369,31 @@ void main() {
     client.dispose();
   });
 
-  test('name and password go out as one batch so the module resets once', () async {
-    final writes = <List<int>>[];
-    final client = buildClient(writes);
+  test(
+    'name and password go out as one batch so the module resets once',
+    () async {
+      final writes = <List<int>>[];
+      final client = buildClient(writes);
 
-    final pending = client.writeMany({
-      0x21: encodeAscii('123456'),
-      0x20: encodeAscii('07622D31_talkie'),
-    });
-    await microtasks();
-    final frame = writes.single;
-    // 15 + 2 + 6 + 2 = 25 字节 TLV：0x20 在前、0x21 在后。
-    expect(frame.sublist(2, 6), [0x04, 0x00, 0x00, 25]);
-    expect(frame.sublist(6, 31), [
-      0x20, 15, ...'07622D31_talkie'.codeUnits, //
-      0x21, 6, ...'123456'.codeUnits,
-    ]);
-    client.handleFrame(const ConfigFrame(cmd: 0x84, param: 0, inst: 0));
-    await pending;
-    expect(client.text(0x20), '07622D31_talkie');
-    expect(client.text(0x21), '123456');
-    client.dispose();
-  });
+      final pending = client.writeMany({
+        0x21: encodeAscii('123456'),
+        0x20: encodeAscii('07622D31_talkie'),
+      });
+      await microtasks();
+      final frame = writes.single;
+      // 15 + 2 + 6 + 2 = 25 字节 TLV：0x20 在前、0x21 在后。
+      expect(frame.sublist(2, 6), [0x04, 0x00, 0x00, 25]);
+      expect(frame.sublist(6, 31), [
+        0x20, 15, ...'07622D31_talkie'.codeUnits, //
+        0x21, 6, ...'123456'.codeUnits,
+      ]);
+      client.handleFrame(const ConfigFrame(cmd: 0x84, param: 0, inst: 0));
+      await pending;
+      expect(client.text(0x20), '07622D31_talkie');
+      expect(client.text(0x21), '123456');
+      client.dispose();
+    },
+  );
 
   test('write that only lands silently is confirmed by reading back', () async {
     final writes = <List<int>>[];
@@ -307,7 +405,12 @@ void main() {
         if (bytes[2] == 0x01) {
           scheduleMicrotask(
             () => client.handleFrame(
-              const ConfigFrame(cmd: 0x81, param: 0x14, inst: 0, data: [10, 0, 0, 0]),
+              const ConfigFrame(
+                cmd: 0x81,
+                param: 0x14,
+                inst: 0,
+                data: [10, 0, 0, 0],
+              ),
             ),
           );
         }
@@ -320,7 +423,10 @@ void main() {
 
     await client.write(0x14, encodeU32(10));
     expect(client.status, contains('未回执'));
-    expect(writes.first, encodeConfigRequest(cmd: 0x02, param: 0x14, data: encodeU32(10)));
+    expect(
+      writes.first,
+      encodeConfigRequest(cmd: 0x02, param: 0x14, data: encodeU32(10)),
+    );
     expect(writes.last, encodeConfigRequest(cmd: 0x01, param: 0x14));
     expect(client.number(0x14), 10);
     client.dispose();
@@ -335,7 +441,12 @@ void main() {
         scheduleMicrotask(() {
           if (bytes[2] == 0x01 && bytes[3] == 0x00) {
             client.handleFrame(
-              const ConfigFrame(cmd: 0x81, param: 0x00, inst: 0, data: [1, 0, 0, 0]),
+              const ConfigFrame(
+                cmd: 0x81,
+                param: 0x00,
+                inst: 0,
+                data: [1, 0, 0, 0],
+              ),
             );
           } else if (bytes[2] == 0x02) {
             client.handleFrame(
@@ -354,6 +465,80 @@ void main() {
     client.dispose();
   });
 
+  test(
+    'a write skips liveness probes after the version has been read',
+    () async {
+      final writes = <List<int>>[];
+      late ConfigClient client;
+      client = ConfigClient(
+        transport: (bytes) async {
+          writes.add(List<int>.of(bytes));
+          scheduleMicrotask(() {
+            client.handleFrame(
+              bytes[2] == 0x01
+                  ? const ConfigFrame(
+                      cmd: 0x81,
+                      param: 0x00,
+                      inst: 0,
+                      data: [1, 0, 0, 0],
+                    )
+                  : const ConfigFrame(cmd: 0x82, param: 0x12, inst: 0),
+            );
+          });
+        },
+        probeBeforeWrite: true,
+        writeSettleDelay: Duration.zero,
+      );
+
+      await client.readVersion();
+      await client.writeNumber(0x12, 1);
+
+      expect(writes.map((frame) => frame[2]), [0x01, 0x02]);
+      client.dispose();
+    },
+  );
+
+  test(
+    'probe recovery waits quietly instead of flooding read-all commands',
+    () async {
+      final writes = <List<int>>[];
+      late ConfigClient client;
+      var probes = 0;
+      client = ConfigClient(
+        transport: (bytes) async {
+          writes.add(List<int>.of(bytes));
+          if (bytes[2] == 0x01 && ++probes == 2) {
+            scheduleMicrotask(
+              () => client.handleFrame(
+                const ConfigFrame(
+                  cmd: 0x81,
+                  param: 0x00,
+                  inst: 0,
+                  data: [1, 0, 0, 0],
+                ),
+              ),
+            );
+          } else if (bytes[2] == 0x02) {
+            scheduleMicrotask(
+              () => client.handleFrame(
+                const ConfigFrame(cmd: 0x82, param: 0x12, inst: 0),
+              ),
+            );
+          }
+        },
+        readTimeout: const Duration(milliseconds: 5),
+        resyncDelay: const Duration(milliseconds: 1),
+        probeBeforeWrite: true,
+        writeSettleDelay: Duration.zero,
+      );
+
+      await client.writeNumber(0x12, 1);
+
+      expect(writes.map((frame) => frame[2]), [0x01, 0x01, 0x02]);
+      client.dispose();
+    },
+  );
+
   test('write that neither answers nor reads back still times out', () async {
     final writes = <List<int>>[];
     late ConfigClient client;
@@ -364,13 +549,19 @@ void main() {
         if (bytes[2] == 0x01) {
           scheduleMicrotask(
             () => client.handleFrame(
-              const ConfigFrame(cmd: 0x81, param: 0x14, inst: 0, data: [8, 0, 0, 0]),
+              const ConfigFrame(
+                cmd: 0x81,
+                param: 0x14,
+                inst: 0,
+                data: [8, 0, 0, 0],
+              ),
             ),
           );
         }
       },
       writeTimeout: const Duration(milliseconds: 20),
       maxWriteAttempts: 1,
+      resyncDelay: const Duration(milliseconds: 1),
       probeBeforeWrite: false,
       writeSettleDelay: Duration.zero,
     );
@@ -379,20 +570,13 @@ void main() {
       client.write(0x14, encodeU32(10)),
       throwsA(isA<ConfigTimeoutException>()),
     );
-    // 写一次、30 条重同步帧、复位后再写一次，最后读回确认拿到的是旧值。
-    expect(writes.first[2], 0x02);
-    expect(writes.skip(1).take(30).every((frame) => frame[2] == 0x03), isTrue);
-    expect(writes[31][2], 0x02);
-    expect(writes.last[2], 0x01);
+    expect(writes.map((frame) => frame[2]), [0x02, 0x02, 0x01]);
     expect(client.number(0x14), 8);
     client.dispose();
   });
 
   test('reset fails the waiting request immediately', () async {
-    final client = buildClient(
-      [],
-      timeout: const Duration(seconds: 5),
-    );
+    final client = buildClient([], timeout: const Duration(seconds: 5));
     final pending = client.readVersion();
     await microtasks();
     client.reset();
@@ -402,32 +586,37 @@ void main() {
   });
 
   group('AppState integration', () {
-    test('routes 55 AA frames to the client and keeps JSON telemetry working', () async {
-      final ble = FakeBle();
-      final state = AppState(ble, ticking: false);
-      await ble.connect(const NearbyDevice('AA:BB', '07622D31_talkie', -50));
-      await state.setRxJoinMs(0);
+    test(
+      'routes 55 AA frames to the client and keeps JSON telemetry working',
+      () async {
+        final ble = FakeBle();
+        final state = AppState(ble, ticking: false);
+        await ble.connect(const NearbyDevice('AA:BB', '07622D31_talkie', -50));
+        await state.setRxJoinMs(0);
 
-      const json =
-          '{"list":[{"ID":"FEED0001","Time":"","lat":0.0,"lon":0.0,'
-          '"RSSI":0,"SNR":0,"slot":0,"battery":100,"sos":0}]}';
-      final response = encodeConfigResponse(
-        cmd: 0x01,
-        param: 0x01,
-        data: encodeU32(10000),
-      );
-      // 一条通知把两种报文粘在一起，按首字节分流后仍然各自成立。
-      state.receive([...json.codeUnits, ...response]);
+        const json =
+            '{"list":[{"ID":"FEED0001","Time":"","lat":0.0,"lon":0.0,'
+            '"RSSI":0,"SNR":0,"slot":0,"battery":100,"sos":0}]}';
+        final response = encodeConfigResponse(
+          cmd: 0x01,
+          param: 0x01,
+          data: encodeU32(10000),
+        );
+        // 一条通知把两种报文粘在一起，按首字节分流后仍然各自成立。
+        state.receive([...json.codeUnits, ...response]);
 
-      expect(state.records.containsKey('FEED0001'), isTrue);
-      expect(state.configFrames, 1);
-      expect(state.config.number(0x01), 10000);
-      expect(
-        state.terminal.any((entry) => entry.text.contains('[配置] 读 普通发送周期 = 10000 ms')),
-        isTrue,
-      );
-      state.dispose();
-    });
+        expect(state.records.containsKey('FEED0001'), isTrue);
+        expect(state.configFrames, 1);
+        expect(state.config.number(0x01), 10000);
+        expect(
+          state.terminal.any(
+            (entry) => entry.text.contains('[配置] 读 普通发送周期 = 10000 ms'),
+          ),
+          isTrue,
+        );
+        state.dispose();
+      },
+    );
 
     test('a request writes through the link and is logged as TX', () async {
       final ble = FakeBle();
@@ -442,7 +631,9 @@ void main() {
       );
       expect(await pending, 1);
       expect(
-        state.terminal.any((entry) => entry.direction == 'TX' && entry.text.contains('[配置] 读参数')),
+        state.terminal.any(
+          (entry) => entry.direction == 'TX' && entry.text.contains('[配置] 读参数'),
+        ),
         isTrue,
       );
       state.dispose();

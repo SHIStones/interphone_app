@@ -1,8 +1,37 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../domain/config_protocol.dart';
 import '../services/app_state.dart';
 import '../services/config_client.dart';
+
+class _ProposedConfigValue {
+  const _ProposedConfigValue({
+    required this.param,
+    required this.bytes,
+    this.inst = 0,
+  });
+
+  final int param;
+  final int inst;
+  final List<int> bytes;
+}
+
+class _ConfigValueChange {
+  const _ConfigValueChange({
+    required this.param,
+    required this.inst,
+    required this.before,
+    required this.after,
+  });
+
+  final int param;
+  final int inst;
+  final List<int> before;
+  final List<int> after;
+}
+
+enum _ConfigResult { completed, unchanged, cancelled }
 
 /// 设备参数：读写固件 `bluetooth_param_protocol` 定义的参数表。
 ///
@@ -83,7 +112,10 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     return TextEditingController(text: _rawText(value));
   }
 
-  String _rawText(ConfigValue value) => value.number?.toString() ?? value.text;
+  String _rawText(ConfigValue value) =>
+      configParam(value.param)?.kind == ConfigKind.text
+      ? value.text
+      : value.number?.toString() ?? '';
 
   void _markDirty() => dirty = true;
 
@@ -150,39 +182,237 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     super.dispose();
   }
 
-  Future<void> _run(String label, Future<void> Function() action) async {
-    if (busy) return;
+  Future<bool> _run(
+    String label,
+    Future<_ConfigResult> Function() action, {
+    bool writing = false,
+  }) async {
+    if (busy) return false;
     setState(() {
       busy = true;
       message = null;
     });
-    var error = false;
     String? failure;
+    var result = _ConfigResult.cancelled;
     try {
-      await action();
+      result = await action();
     } on ConfigException catch (exception) {
-      error = true;
       failure = exception.toString();
     } on ConfigTimeoutException catch (exception) {
-      error = true;
       failure = '$exception';
     } on ConfigOfflineException catch (exception) {
-      error = true;
       failure = '$exception';
     } on FormatException catch (exception) {
-      error = true;
       failure = exception.message.toString();
     } catch (exception) {
-      error = true;
       failure = '操作失败：$exception';
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     setState(() {
       busy = false;
-      messageIsError = error;
-      message = error ? failure : '$label完成${client.status.isEmpty ? '' : '：${client.status}'}';
-      if (!error) _fillFromCache();
+      messageIsError = failure != null;
+      message =
+          failure ??
+          switch (result) {
+            _ConfigResult.completed =>
+              '$label完成${client.status.isEmpty ? '' : '：${client.status}'}',
+            _ConfigResult.unchanged => '参数没有变化，未发送写入',
+            _ConfigResult.cancelled => '已取消，未写入',
+          };
+      if (!writing && result == _ConfigResult.completed) _fillFromCache();
     });
+    if (writing && result != _ConfigResult.completed) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message!)));
+    }
+    return result == _ConfigResult.completed;
+  }
+
+  /// 统一写入流程：本地校验后逐项读取原值，只预览和发送实际变化项；
+  /// 每次异步读取与用户确认后都会检查蓝牙连接会话，避免写入到重连后的设备。
+  Future<bool> _runWrite(
+    String label,
+    List<_ProposedConfigValue> Function() collect, {
+    String? note,
+  }) => _run(label, () async {
+    final proposed = collect();
+    final session = client.session;
+    final deviceId = widget.state.ble.deviceId;
+    void checkSession() {
+      if (!mounted ||
+          !widget.state.ble.ready ||
+          widget.state.ble.deviceId != deviceId ||
+          client.session != session) {
+        throw const FormatException('蓝牙连接已变化，请重新读取设备参数后再写入');
+      }
+    }
+
+    FocusScope.of(context).unfocus();
+    final changes = <_ConfigValueChange>[];
+    for (final item in proposed) {
+      if (!mounted) return _ConfigResult.cancelled;
+      checkSession();
+      final current = await client.read(item.param, inst: item.inst);
+      if (current == null) {
+        throw FormatException(
+          '无法读取「${_changeName(item.param, item.inst)}」原值，未发送写入',
+        );
+      }
+      if (listEquals(current.bytes, item.bytes)) continue;
+      changes.add(
+        _ConfigValueChange(
+          param: item.param,
+          inst: item.inst,
+          before: current.bytes,
+          after: item.bytes,
+        ),
+      );
+    }
+    if (!mounted) return _ConfigResult.cancelled;
+    checkSession();
+    if (changes.isEmpty) return _ConfigResult.unchanged;
+    if (!await _confirmChanges('确认$label', changes, note: note) || !mounted) {
+      return _ConfigResult.cancelled;
+    }
+    final batch = <int, List<int>>{};
+    for (final change in changes) {
+      checkSession();
+      if (configParam(change.param)!.bothChannels || change.param == 0x22) {
+        await client.write(change.param, change.after, inst: change.inst);
+      } else {
+        batch[change.param] = change.after;
+      }
+    }
+    if (batch.isNotEmpty) {
+      checkSession();
+      await client.writeMany(batch);
+    }
+    return _ConfigResult.completed;
+  }, writing: true);
+
+  Future<bool> _confirmChanges(
+    String title,
+    List<_ConfigValueChange> changes, {
+    String? note,
+  }) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
+          ),
+          title: Text(title),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.58,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var index = 0; index < changes.length; index++) ...[
+                    if (index > 0) const Divider(height: 20),
+                    _changePreview(changes[index]),
+                  ],
+                  if (note != null) ...[
+                    const SizedBox(height: 12),
+                    Text(note, style: const TextStyle(fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text('确认写入（${changes.length} 项）'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Widget _changePreview(_ConfigValueChange change) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          _changeName(change.param, change.inst),
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('原值', style: TextStyle(fontSize: 12)),
+                  Text(_changeValue(change.param, change.before)),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Icon(
+                Icons.arrow_forward_rounded,
+                size: 20,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('修改后', style: TextStyle(fontSize: 12)),
+                  Text(
+                    _changeValue(change.param, change.after, modified: true),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  String _changeName(int param, int inst) {
+    final name = configParamName(param);
+    if (param == 0x10 || param == 0x11) {
+      return '$name（${inst == 0
+          ? 'A'
+          : inst == 1
+          ? 'B'
+          : '当前'} 通道）';
+    }
+    return name;
+  }
+
+  String _changeValue(int param, List<int> bytes, {bool modified = false}) {
+    if (param == 0x21) {
+      if (bytes.isEmpty) return '未设置（关闭认证）';
+      return '••••••（${modified ? '新密码' : '原密码'}，${bytes.length} 字节）';
+    }
+    final value = describeConfigValue(param, bytes);
+    if (param == 0x03 || param == 0x04 || param == 0x0C) {
+      if (bytes.length == configNumberBytes) {
+        return '$value\n${_hz(decodeU32(bytes).toString())}';
+      }
+    }
+    return value;
   }
 
   Future<void> _load() async {
@@ -199,6 +429,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       if (client.protocolVersion == null) {
         await client.readVersion();
       }
+      return _ConfigResult.completed;
     });
   }
 
@@ -216,15 +447,17 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
         await client.read(0x10, inst: inst);
         await client.read(0x11, inst: inst);
       }
+      return _ConfigResult.completed;
     });
   }
 
   /// 校验一个数值输入框；不合法时抛中文说明。
   void _put(
-    Map<int, List<int>> into,
+    List<_ProposedConfigValue> into,
     int id,
     TextEditingController controller, {
     int? period,
+    int inst = 0,
   }) {
     final param = configParam(id);
     if (param == null) return;
@@ -234,63 +467,39 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     if (value == null) throw FormatException('「${param.name}」要填整数');
     final reason = param.validate(value, period: period);
     if (reason != null) throw FormatException('「${param.name}」$reason');
-    into[id] = encodeU32(value);
+    into.add(
+      _ProposedConfigValue(param: id, inst: inst, bytes: encodeU32(value)),
+    );
   }
 
   Future<void> _writeLoRa() async {
-    await _run('写入 LoRa 参数', () async {
+    await _runWrite('写入 LoRa 参数', () {
       final periodValue = int.tryParse(period.text.trim());
-      final entries = <int, List<int>>{};
+      final entries = <_ProposedConfigValue>[];
       _put(entries, 0x01, period);
       _put(entries, 0x02, offset, period: periodValue);
       _put(entries, 0x03, freq);
       _put(entries, 0x04, rescueFreq);
       _put(entries, 0x07, rescueWindow);
-      entries[0x05] = encodeU32(sosPlan);
-      entries[0x06] = encodeU32(role);
-      await client.writeMany(entries);
+      entries.add(_ProposedConfigValue(param: 0x05, bytes: encodeU32(sosPlan)));
+      entries.add(_ProposedConfigValue(param: 0x06, bytes: encodeU32(role)));
+      return entries;
     });
   }
 
   Future<void> _writeVoice() async {
-    await _run('写入对讲参数', () async {
-      Future<void> one(int id, TextEditingController controller, int inst) async {
-        final text = controller.text.trim();
-        if (text.isEmpty) return;
-        final param = configParam(id)!;
-        final value = int.tryParse(text);
-        if (value == null) throw FormatException('「${param.name}」要填整数');
-        final reason = param.validate(value);
-        if (reason != null) throw FormatException('「${param.name}」$reason');
-        await client.writeNumber(id, value, inst: inst);
-      }
-
-      await one(0x10, channelA, 0);
-      await one(0x11, toneA, 0);
-      await one(0x10, channelB, 1);
-      await one(0x11, toneB, 1);
-      await voiceExtras(beep, squelch);
+    await _runWrite('写入对讲参数', () {
+      final proposed = <_ProposedConfigValue>[];
+      _put(proposed, 0x10, channelA);
+      _put(proposed, 0x11, toneA);
+      _put(proposed, 0x10, channelB, inst: 1);
+      _put(proposed, 0x11, toneB, inst: 1);
+      proposed.add(
+        _ProposedConfigValue(param: 0x12, bytes: encodeU32(beep ? 1 : 0)),
+      );
+      _put(proposed, 0x14, squelch);
+      return proposed;
     });
-  }
-
-  /// 0x12 按键提示音和 0x14 静噪都是 inst=0 的普通参数，合成一条批量写
-  /// （0x04）：设备只做一次 Flash 保存，就少一次「刚写完 Flash 不应字节」
-  /// 的窗口，真机上这两条逐条写最容易丢。
-  Future<void> voiceExtras(
-    bool beep,
-    TextEditingController squelchController,
-  ) async {
-    final batch = <int, List<int>>{0x12: encodeU32(beep ? 1 : 0)};
-    final text = squelchController.text.trim();
-    if (text.isNotEmpty) {
-      final param = configParam(0x14)!;
-      final value = int.tryParse(text);
-      if (value == null) throw FormatException('「${param.name}」要填整数');
-      final reason = param.validate(value);
-      if (reason != null) throw FormatException('「${param.name}」$reason');
-      batch[0x14] = encodeU32(value);
-    }
-    await client.writeMany(batch);
   }
 
   /// 0x22 蓝牙上报周期：只改 MCU 侧的 JSON 上报定时，保存到独立键 bt_report，
@@ -316,7 +525,10 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       });
       return;
     }
-    await _run('写入蓝牙上报周期', () => client.writeNumber(0x22, value));
+    await _runWrite(
+      '写入蓝牙上报周期',
+      () => [_ProposedConfigValue(param: 0x22, bytes: encodeU32(value))],
+    );
   }
 
   Future<void> _writeBluetooth() async {
@@ -343,8 +555,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       return;
     }
     final nameChanged = value != (client.text(0x20) ?? '');
-    final passwordChanged =
-        password.text.trim() != (client.text(0x21) ?? '');
+    final passwordChanged = password.text.trim() != (client.text(0x21) ?? '');
     if (!nameChanged && !passwordChanged) {
       setState(() {
         messageIsError = false;
@@ -352,51 +563,31 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       });
       return;
     }
-    final changed = [
-      if (nameChanged) '设备名 → $value',
-      if (passwordChanged) '连接密码 → ${password.text.trim().isEmpty ? '（关闭认证）' : password.text.trim()}',
-    ].join('\n');
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('写入蓝牙身份'),
-        content: Text(
-          '将写入：\n$changed\n\n'
-          '设备会先应答成功，再复位蓝牙模块：当前连接会断开，'
-          '新名称或密码在重新广播后生效，需要重新扫描连接。确定写入吗？',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+    final written = await _runWrite(
+      '写入蓝牙身份',
+      () => [
+        if (nameChanged)
+          _ProposedConfigValue(param: 0x20, bytes: encodeAscii(value)),
+        if (passwordChanged)
+          _ProposedConfigValue(
+            param: 0x21,
+            bytes: encodeAscii(password.text.trim()),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('写入'),
-          ),
-        ],
-      ),
+      ],
+      note: '设备应答后会复位蓝牙模块并断开当前连接。',
     );
-    if (confirmed != true) return;
-    // 名称和密码都用「写多个」一次发完：固件在校验整批后统一保存，响应发完
-    // 才复位模块，所以两项能一起生效，只断一次连接。
-    final entries = <int, List<int>>{
-      if (nameChanged) 0x20: encodeAscii(value),
-      if (passwordChanged) 0x21: encodeAscii(password.text.trim()),
-    };
-    await _run('写入蓝牙身份', () => client.writeMany(entries));
-    if (!mounted) return;
-    if (!messageIsError) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已写入，模块即将复位，蓝牙会断开，请重新扫描连接')),
-      );
+    if (mounted && written) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已写入，模块即将复位，蓝牙会断开，请重新扫描连接')));
     }
   }
 
   String _hz(String text) {
     final value = int.tryParse(text.trim());
     if (value == null) return '';
-    return '${(value / 1000000).toStringAsFixed(3)} MHz';
+    final decimals = value % 1000 == 0 ? 3 : 6;
+    return '${(value / 1000000).toStringAsFixed(decimals)} MHz';
   }
 
   /// 把毫秒周期换算成秒显示在输入框下方，避免把 30000 看成 30000 秒。
@@ -435,32 +626,42 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
               title: 'LoRa 参数',
               note: '周期决定多久发一帧，偏移决定帧在周期里的固定槽号；频率必须同频道一致。',
               children: [
-                _numberField('config-period', period, 0x01, '毫秒（ms）', '500–60000，500 的倍数，默认 10000'),
-                _numberField('config-offset', offset, 0x02, '毫秒（ms）', '500 的倍数且不大于周期；除以 500 即槽号'),
+                _numberField(
+                  'config-period',
+                  period,
+                  0x01,
+                  '毫秒（ms）',
+                  '500–60000，500 的倍数，默认 10000',
+                ),
+                _numberField(
+                  'config-offset',
+                  offset,
+                  0x02,
+                  '毫秒（ms）',
+                  '500 的倍数且不大于周期；除以 500 即槽号',
+                ),
                 _numberField(
                   'config-freq',
                   freq,
                   0x03,
-                  '赫兹（Hz）',
-                  '150000000–960000000，默认 462000000（462.000 MHz）',
-                  helper: _hz(freq.text),
+                  '普通信道频率（Hz）',
+                  '用于日常通信和普通频道 SOS，同组设备须一致。\n'
+                      '范围 150–960 MHz，默认 462 MHz',
                 ),
                 _numberField(
                   'config-rescue-freq',
                   rescueFreq,
                   0x04,
-                  '赫兹（Hz）',
-                  '150000000–960000000，默认 470000000（470.000 MHz）',
-                  helper: _hz(rescueFreq.text),
+                  '专用救援信道频率（Hz）',
+                  '仅用于 SOS「专用频道随机发」和专用救援接收机。\n'
+                      '范围 150–960 MHz，默认 470 MHz',
                 ),
-                const SizedBox(height: 12),
                 DropdownButtonFormField<int>(
                   key: const Key('config-sos'),
                   initialValue: sosPlan,
                   decoration: const InputDecoration(labelText: 'SOS 方案'),
                   items: [
-                    for (final entry
-                        in configParam(0x05)!.options.entries)
+                    for (final entry in configParam(0x05)!.options.entries)
                       DropdownMenuItem(
                         value: entry.key,
                         child: Text(entry.value),
@@ -478,8 +679,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                   initialValue: role,
                   decoration: const InputDecoration(labelText: '角色'),
                   items: [
-                    for (final entry
-                        in configParam(0x06)!.options.entries)
+                    for (final entry in configParam(0x06)!.options.entries)
                       DropdownMenuItem(
                         value: entry.key,
                         child: Text(entry.value),
@@ -492,7 +692,13 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                   },
                 ),
                 const SizedBox(height: 12),
-                _numberField('config-rescue-window', rescueWindow, 0x07, '毫秒（ms）', '500–60000，默认 10000'),
+                _numberField(
+                  'config-rescue-window',
+                  rescueWindow,
+                  0x07,
+                  '毫秒（ms）',
+                  '500–60000，默认 10000',
+                ),
                 const SizedBox(height: 16),
                 _readOnlyRow('config-ro-bandwidth', 0x08),
                 _readOnlyRow('config-ro-sf', 0x09),
@@ -516,17 +722,31 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
             const SizedBox(height: 18),
             _section(
               title: '对讲参数',
-              note: 'A/B 两个通道各自写入（单条写入才能指定通道），其余参数作用于当前通道。'
+              note:
+                  'A/B 两个通道各自写入（单条写入才能指定通道），其余参数作用于当前通道。'
                   '读全部只回当前通道的信道号与亚音，A/B 要单独读。',
               children: [
                 Row(
                   children: [
                     Expanded(
-                      child: _numberField('config-channel-a', channelA, 0x10, 'A 通道信道号', '1–22'),
+                      child: _numberField(
+                        'config-channel-a',
+                        channelA,
+                        0x10,
+                        'A 通道信道号',
+                        '1–22',
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: _numberField('config-tone-a', toneA, 0x11, 'A 通道亚音索引', '0–120', dense: true),
+                      child: _numberField(
+                        'config-tone-a',
+                        toneA,
+                        0x11,
+                        'A 通道亚音索引',
+                        '0–120',
+                        dense: true,
+                      ),
                     ),
                   ],
                 ),
@@ -534,11 +754,24 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                 Row(
                   children: [
                     Expanded(
-                      child: _numberField('config-channel-b', channelB, 0x10, 'B 通道信道号', '1–22'),
+                      child: _numberField(
+                        'config-channel-b',
+                        channelB,
+                        0x10,
+                        'B 通道信道号',
+                        '1–22',
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: _numberField('config-tone-b', toneB, 0x11, 'B 通道亚音索引', '0–120', dense: true),
+                      child: _numberField(
+                        'config-tone-b',
+                        toneB,
+                        0x11,
+                        'B 通道亚音索引',
+                        '0–120',
+                        dense: true,
+                      ),
                     ),
                   ],
                 ),
@@ -569,7 +802,13 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                     setState(() => beep = value);
                   },
                 ),
-                _numberField('config-squelch', squelch, 0x14, '静噪', '1–62，默认 8'),
+                _numberField(
+                  'config-squelch',
+                  squelch,
+                  0x14,
+                  '静噪',
+                  '1–62，默认 8',
+                ),
                 const SizedBox(height: 8),
                 _readOnlyRow('config-ro-region', 0x13),
                 const SizedBox(height: 14),
@@ -583,7 +822,8 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
             const SizedBox(height: 18),
             _section(
               title: '蓝牙上报周期',
-              note: '未定位时所有模式、定位后 PERIODIC 模式下，设备经蓝牙上报 JSON 的间隔。'
+              note:
+                  '未定位时所有模式、定位后 PERIODIC 模式下，设备经蓝牙上报 JSON 的间隔。'
                   '写入后立即生效并保存到独立键 bt_report，不修改蓝牙模块、不断开连接。',
               children: [
                 _numberField(
@@ -620,6 +860,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                 TextField(
                   key: const Key('config-password'),
                   controller: password,
+                  obscureText: true,
                   maxLength: 6,
                   decoration: const InputDecoration(
                     labelText: '连接密码（0–6 字节）',
@@ -671,12 +912,16 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
           Text(
             message ?? (ready ? '点右上角刷新可读取设备全部参数' : '连接设备并启用收发通道后才能读写参数'),
             key: const Key('config-status'),
-            style: TextStyle(fontSize: 13, color: message == null ? const Color(0xFF1D293D) : color),
+            style: TextStyle(
+              fontSize: 13,
+              color: message == null ? const Color(0xFF1D293D) : color,
+            ),
           ),
-          if (busy) const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: LinearProgressIndicator(minHeight: 3),
-          ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: LinearProgressIndicator(minHeight: 3),
+            ),
         ],
       ),
     );
@@ -689,9 +934,15 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
   }) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+      Text(
+        title,
+        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+      ),
       const SizedBox(height: 4),
-      Text(note, style: const TextStyle(fontSize: 12, color: Color(0xFF69788E))),
+      Text(
+        note,
+        style: const TextStyle(fontSize: 12, color: Color(0xFF69788E)),
+      ),
       const SizedBox(height: 12),
       ...children,
     ],
@@ -706,6 +957,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     String? helper,
     bool dense = false,
   }) {
+    final isFrequency = param == 0x03 || param == 0x04;
     final hint = helper == null || helper.isEmpty ? range : '$range · $helper';
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -713,10 +965,14 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
         key: Key(key),
         controller: controller,
         keyboardType: TextInputType.number,
+        onChanged: isFrequency || helper != null
+            ? (_) => setState(() {})
+            : null,
         decoration: InputDecoration(
           labelText: label,
+          suffixText: isFrequency ? _hz(controller.text) : null,
           helperText: hint,
-          helperMaxLines: 2,
+          helperMaxLines: isFrequency ? 5 : 2,
           isDense: dense,
         ),
       ),

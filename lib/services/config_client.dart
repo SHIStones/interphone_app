@@ -6,17 +6,21 @@ import '../domain/config_protocol.dart';
 
 /// 一个参数的最新值，带到达时间与四字节原文。
 class ConfigValue {
-  const ConfigValue({required this.param, required this.bytes, required this.at});
+  const ConfigValue({
+    required this.param,
+    required this.bytes,
+    required this.at,
+  });
 
   final int param;
   final List<int> bytes;
   final DateTime at;
 
-  int? get number => bytes.length == configNumberBytes ? decodeU32(bytes) : null;
+  int? get number =>
+      bytes.length == configNumberBytes ? decodeU32(bytes) : null;
 
-  String get text => String.fromCharCodes(
-    bytes.where((byte) => byte >= 0x20 && byte <= 0x7E),
-  );
+  String get text =>
+      String.fromCharCodes(bytes.where((byte) => byte >= 0x20 && byte <= 0x7E));
 
   String get described => describeConfigValue(param, bytes);
 }
@@ -60,7 +64,6 @@ class ConfigClient extends ChangeNotifier {
     this.maxWriteAttempts = 2,
     this.maxBusyRetries = 3,
     this.busyRetryDelay = const Duration(milliseconds: 250),
-    this.resyncFrames = 30,
     this.resyncDelay = const Duration(milliseconds: 300),
     this.writeSettleDelay = const Duration(milliseconds: 350),
     this.probeBeforeWrite = true,
@@ -80,8 +83,7 @@ class ConfigClient extends ChangeNotifier {
   final int maxBusyRetries;
   final Duration busyRetryDelay;
 
-  /// 失败后唤醒设备解析器用：连发几条重同步帧，再等 [resyncDelay]。
-  final int resyncFrames;
+  /// 等待固件丢弃超时半帧的静默时间；不能用有效命令做重同步。
   final Duration resyncDelay;
 
   /// 每条写命令之间的间隔：设备刚写完 Flash 时串口字节会被丢掉。
@@ -109,6 +111,15 @@ class ConfigClient extends ChangeNotifier {
   Completer<ConfigFrame>? _pending;
   int? _pendingCmd;
   int? _pendingParam;
+  int? _pendingInst;
+
+  /// 断连或通道切换时递增，阻止旧连接排队中的读写请求继续执行。
+  int _session = 0;
+  int get session => _session;
+
+  void _checkSession(int expected) {
+    if (expected != _session) throw const ConfigOfflineException();
+  }
 
   static bool _isWriteCmd(int cmd) =>
       cmd == configWrite || cmd == configWriteMany;
@@ -118,25 +129,11 @@ class ConfigClient extends ChangeNotifier {
     return _isWriteCmd(cmd) ? writeTimeout : readTimeout;
   }
 
-  int _attemptsFor(int cmd) => _isWriteCmd(cmd) ? maxWriteAttempts : maxAttempts;
+  int _attemptsFor(int cmd) =>
+      _isWriteCmd(cmd) ? maxWriteAttempts : maxAttempts;
 
-  /// 唤醒设备解析器用的重同步帧：一条 7 字节的「读全部」。
-  static final List<int> _resyncFrame = encodeConfigRequest(
-    cmd: configReadAll,
-    param: 0,
-  );
-
-  /// 设备解析器卡在「还差 N 个数据字节」时，只有再灌进足够字节才会走完这帧、
-  /// 校验失败、退回等帧头。DATA 上限 200，所以连发 [resyncFrames] 条
-  /// （7 字节 × 30 = 210）一定能把卡住的帧冲干净，剩下的条数会被正常解析。
+  /// 等待固件接收解析器的半帧空闲超时，不向设备发送额外命令。
   Future<void> _resync() async {
-    for (var index = 0; index < resyncFrames; index++) {
-      try {
-        await transport(_resyncFrame);
-      } catch (_) {
-        return;
-      }
-    }
     if (resyncDelay > Duration.zero) {
       await Future<void>.delayed(resyncDelay);
     }
@@ -154,7 +151,11 @@ class ConfigClient extends ChangeNotifier {
   String? text(int param, {int inst = 0}) => value(param, inst: inst)?.text;
 
   Future<T> _serialize<T>(Future<T> Function() action) {
-    final next = _chain.then((_) => action());
+    final expected = _session;
+    final next = _chain.then((_) {
+      _checkSession(expected);
+      return action();
+    });
     _chain = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return next;
   }
@@ -171,6 +172,7 @@ class ConfigClient extends ChangeNotifier {
     Duration? timeoutCap,
     bool resyncOnFailure = true,
   }) => _serialize(() async {
+    final expected = _session;
     final frame = encodeConfigRequest(
       cmd: cmd,
       param: param,
@@ -184,9 +186,8 @@ class ConfigClient extends ChangeNotifier {
     var busyRetries = 0;
     var resynced = false;
     while (true) {
+      _checkSession(expected);
       if (attemptsLeft <= 0) {
-        // 设备一直不回：多半是它的解析器停在「还差 N 个字节」的半帧上，
-        // 灌一段重同步帧把它推回帧头，再给一次机会（每次请求只做一次）。
         if (resynced || !resyncOnFailure) break;
         resynced = true;
         resyncs++;
@@ -200,6 +201,7 @@ class ConfigClient extends ChangeNotifier {
       _pending = completer;
       _pendingCmd = cmd | 0x80;
       _pendingParam = param;
+      _pendingInst = inst;
       try {
         await transport(frame);
       } catch (failure) {
@@ -245,6 +247,7 @@ class ConfigClient extends ChangeNotifier {
     _pending = null;
     _pendingCmd = null;
     _pendingParam = null;
+    _pendingInst = null;
   }
 
   /// 处理一帧来自设备的数据；返回是否被当作响应/通知消化掉。
@@ -257,7 +260,12 @@ class ConfigClient extends ChangeNotifier {
       return true;
     }
     if (!frame.isResponse) return false;
-    if (error == null && frame.cmd == 0x81 && frame.data.isNotEmpty) {
+    if (error == null && frame.cmd == 0x81) {
+      final definition = configParam(frame.param);
+      if (definition?.kind == ConfigKind.number && frame.numberValue == null) {
+        unsolicitedFrames++;
+        return true;
+      }
       _apply(frame.param, frame.inst, frame.data);
       if (frame.param == 0x00) protocolVersion = frame.numberValue;
       notifyListeners();
@@ -272,9 +280,10 @@ class ConfigClient extends ChangeNotifier {
       return true;
     }
     final sameCmd = frame.cmd == _pendingCmd;
-    final sameParam =
-        _matchesByCmdOnly(frame.cmd) || frame.param == _pendingParam;
-    if (!sameCmd || !sameParam) {
+    final sameTarget =
+        _matchesByCmdOnly(frame.cmd) ||
+        (frame.param == _pendingParam && frame.inst == _pendingInst);
+    if (!sameCmd || !sameTarget) {
       unsolicitedFrames++;
       return true;
     }
@@ -300,8 +309,9 @@ class ConfigClient extends ChangeNotifier {
       if (offset + 2 + length > tlv.length) break;
       final value = tlv.sublist(offset + 2, offset + 2 + length);
       // 读全部不带实例字段，固件对 0x10/0x11 按当前通道回复。
-      final inst =
-          configParam(id)?.bothChannels == true ? configCurrentChannel : 0;
+      final inst = configParam(id)?.bothChannels == true
+          ? configCurrentChannel
+          : 0;
       _apply(id, inst, value);
       if (id == 0x00 && value.length == configNumberBytes) {
         protocolVersion = decodeU32(value);
@@ -329,18 +339,21 @@ class ConfigClient extends ChangeNotifier {
     await _request(cmd: configReadAll, param: 0);
   }
 
-
-  /// 写命令前的准备：先等上一条 Flash 保存收尾，再探一次设备是否在线。
+  /// 写命令前等待上一条 Flash 保存收尾；版本未知时才探测设备。
   ///
   /// 一次写入要擦写 Flash，期间串口来字节会被丢掉，设备的解析器可能停在半帧
-  /// 上；立刻发下一条写命令就等于丢进黑洞。这里先读一次协议版本确认设备已
-  /// 恢复（顺便把卡住的半帧冲掉），再发真正的写命令。
+  /// 上；固件会在空闲超时后清除半帧。每次写入前重复探测会徒增 BLE 流量，
+  /// 因此只在本次连接尚未读取到协议版本时探测一次。
   Future<void> _prepareWrite() async {
     if (!probeBeforeWrite) return;
+    final expected = _session;
     if (writeSettleDelay > Duration.zero) {
       await Future<void>.delayed(writeSettleDelay);
     }
+    _checkSession(expected);
+    if (protocolVersion != null) return;
     for (var attempt = 0; attempt < 2; attempt++) {
+      _checkSession(expected);
       try {
         await _request(
           cmd: configRead,
@@ -364,7 +377,9 @@ class ConfigClient extends ChangeNotifier {
   /// 一次读回确认：值一致就当写入成功，[status] 说明「设备未回执」，界面
   /// 不会把已经生效的写入报成失败。
   Future<void> write(int param, List<int> data, {int inst = 0}) async {
+    final expected = _session;
     await _prepareWrite();
+    _checkSession(expected);
     try {
       await _request(cmd: configWrite, param: param, inst: inst, data: data);
     } on ConfigTimeoutException {
@@ -411,9 +426,7 @@ class ConfigClient extends ChangeNotifier {
     final sorted = entries.keys.toList()..sort();
     for (final id in sorted) {
       if (configParam(id)?.bothChannels == true) {
-        throw ArgumentError(
-          '${configParamName(id)}要按 A/B 通道单独写，批量写只作用于当前通道',
-        );
+        throw ArgumentError('${configParamName(id)}要按 A/B 通道单独写，批量写只作用于当前通道');
       }
       final value = entries[id]!;
       if (value.length > maxConfigDataBytes) {
@@ -424,7 +437,9 @@ class ConfigClient extends ChangeNotifier {
         ..add(value.length)
         ..addAll(value);
     }
+    final expected = _session;
     await _prepareWrite();
+    _checkSession(expected);
     try {
       await _request(cmd: configWriteMany, param: 0, data: data);
     } on ConfigTimeoutException {
@@ -460,6 +475,7 @@ class ConfigClient extends ChangeNotifier {
 
   /// 断连、重连或切换通道时调用：丢弃缓存并让等待中的请求立刻失败。
   void reset({bool keepValues = false}) {
+    _session++;
     final pending = _pending;
     _clearPending();
     if (pending != null && !pending.isCompleted) {
