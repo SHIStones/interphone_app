@@ -38,6 +38,8 @@
 
 最低 Android 7.0（API 24），`compileSdk 37` / `targetSdk 36`，含 `arm64-v8a`、`armeabi-v7a`、`x86_64`。首次使用需要授予「附近设备」权限，旧版安卓扫描还需定位权限与系统定位开关。
 
+`v0.4.0` 的轨迹点号和地图跳转直接使用手机已保存的位置记录。配套 STM32WLE5CC 固件 `V1.1` 支持 25 项参数；如果已能读到 GNSS 四项，不必为了查看轨迹重新烧录。
+
 ## 从源码构建
 
 需要 Flutter（本项目用 3.50.2 / Dart 3.14.2 验证）、JDK 21 与 Android SDK 平台 37.0、build-tools 36.0.0。
@@ -121,7 +123,7 @@ docs/          验证记录与真机调试截图
 
 ## 测试与持续集成
 
-Flutter 3.50.2 / Dart 3.14.2 下 0.4.0+18 的 `flutter analyze` 无问题，138 项测试通过；参考 MBTiles 用例因未设置 `REFERENCE_MBTILES` 跳过。覆盖轨迹点位编号、点位列表跳转、GNSS 单项刷新、中文日期、塔谈路线模拟、成功率和地图功能。F 盘 Android Emulator API 37 的安装与启动方式见 [docs/ANDROID_EMULATOR.md](docs/ANDROID_EMULATOR.md)，真机和自动化验证记录见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+Flutter 3.50.2 / Dart 3.14.2 下 0.4.0+18 的 `flutter analyze` 无问题，发布前配置 `REFERENCE_MBTILES` 后 139 项测试全部通过。覆盖轨迹点位编号、点位列表跳转、GNSS 单项刷新、中文日期、塔谈路线模拟、成功率和地图功能。F 盘 Android Emulator API 37 的安装与启动方式见 [docs/ANDROID_EMULATOR.md](docs/ANDROID_EMULATOR.md)，真机和自动化验证记录见 [docs/VALIDATION.md](docs/VALIDATION.md)。
 
 CI 见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：推送 `main`、`v*` 标签、PR 与手动触发时，在 Ubuntu 上执行静态分析、测试与覆盖率统计，并构建调试 APK 供下载。历次真机验证记录在 [docs/VALIDATION.md](docs/VALIDATION.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
