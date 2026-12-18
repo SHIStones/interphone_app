@@ -346,4 +346,4 @@ flutter build apk --release
 - 模拟器包 `emulator 37.3.10`、Android API 37.2 Google APIs x86_64 16 KB 镜像以及 AVD `Interphone_API_37` 均位于 F 盘，详情见 [ANDROID_EMULATOR.md](ANDROID_EMULATOR.md)。
 - Pixel 7 AVD 的 1080×2400 屏幕手动测试：注入 4 台塔谈模拟设备，在 `FEED0003` 搜索出 1 段、361 个点；点位列表展示序号和接收时间（例如点位 2 为 `13:03:49`）。点击点位 2 后地图放大至 20 级并显示黄色「点位 2」标记；重新显示整段会恢复全程视野，地图显示「开始」「结束」，概览使用小点并提示「放大查看点位号」。
 - `flutter analyze` 无问题；138 项 Flutter 测试通过，1 项参考 MBTiles 用例因未设置 `REFERENCE_MBTILES` 跳过；Release APK `0.4.0+18` 构建成功并安装运行。
-- 实体机最终验收待手机和 STM32 重新连接；模拟器不替代真实 BLE/GATT 验证。试装包：`F:\MobileDev\releases\interphone-0.4.0-android-trial.apk`，SHA-256 `86EB0E6D3D7A7D2AC018300037403CD2B0F4866E3155939BF7094E59ED8A887F`。
+- 实体机最终验收待手机和 STM32 重新连接；模拟器不替代真实 BLE/GATT 验证。试装包：`F:\MobileDev\releases\interphone-0.4.0-android-trial.apk`，SHA-256 `B0C8D879554BD4E836F9C4696DBDF3BE32FC4378995765D76C6F4E1C16595D2C`。

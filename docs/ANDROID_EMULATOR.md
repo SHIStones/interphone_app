@@ -34,4 +34,4 @@ flutter build apk --debug
 adb install -r build\app\outputs\flutter-apk\app-debug.apk
 ```
 
-AVD 的名称、镜像和路径可分别用 `android emulator list --long`、`adb shell getprop ro.build.version.sdk` 与 `F:\MobileDev\android-avd\Interphone_API_37.ini` 核对。当前实例运行 Android API 37；模拟器可以用 App 内「模拟接收」创建明确的测试轨迹，不向正常实时界面注入演示数据。
+AVD 的名称、镜像和路径可分别用 `emulator -list-avds`、`adb shell getprop ro.build.version.sdk` 与 `F:\MobileDev\android-avd\Interphone_API_37.ini` 核对；如需查看完整 AVD 信息，可运行 `avdmanager list avd`。当前实例运行 Android API 37；模拟器可以用 App 内「模拟接收」创建明确的测试轨迹，不向正常实时界面注入演示数据。
