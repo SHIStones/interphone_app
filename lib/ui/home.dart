@@ -434,6 +434,8 @@ class _DeviceDetailsState extends State<DeviceDetails> {
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _mapKey = GlobalKey();
   DeviceTrack? _selectedTrack;
+  int? _selectedTrackPointIndex;
+  int _trackPointJumpToken = 0;
   bool _trackPanelOpen = false;
   double _horizontalDrag = 0;
 
@@ -487,8 +489,24 @@ class _DeviceDetailsState extends State<DeviceDetails> {
   void _selectTrack(DeviceTrack track) {
     setState(() {
       _selectedTrack = track;
+      _selectedTrackPointIndex = null;
       _trackPanelOpen = false;
     });
+    _scrollToMap();
+  }
+
+  void _selectTrackPoint(DeviceTrack track, int pointIndex) {
+    if (pointIndex < 0 || pointIndex >= track.points.length) return;
+    setState(() {
+      _selectedTrack = track;
+      _selectedTrackPointIndex = pointIndex;
+      _trackPointJumpToken++;
+      _trackPanelOpen = false;
+    });
+    _scrollToMap();
+  }
+
+  void _scrollToMap() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final mapContext = _mapKey.currentContext;
       if (mounted && mapContext != null) {
@@ -502,14 +520,38 @@ class _DeviceDetailsState extends State<DeviceDetails> {
     });
   }
 
+  String _selectedTrackSummaryText() {
+    final track = _selectedTrack!;
+    final summary =
+        '${track.points.length} 点 · ${formatMeters(track.distanceMeters)}';
+    final pointIndex = _selectedTrackPointIndex;
+    if (pointIndex == null || pointIndex >= track.points.length) {
+      return summary;
+    }
+    final pointTime = track.points[pointIndex].receivedAt;
+    final time =
+        '${pointTime.hour.toString().padLeft(2, '0')}:'
+        '${pointTime.minute.toString().padLeft(2, '0')}:'
+        '${pointTime.second.toString().padLeft(2, '0')}';
+    return '$summary\n已定位到点位 ${pointIndex + 1} · $time';
+  }
+
   void _trackDeleted(DeviceTrack track) {
     final selected = _selectedTrack;
     if (selected?.deviceId == track.deviceId &&
         selected?.startedAt == track.startedAt &&
         selected?.endedAt == track.endedAt) {
-      setState(() => _selectedTrack = null);
+      setState(() {
+        _selectedTrack = null;
+        _selectedTrackPointIndex = null;
+      });
     }
   }
+
+  void _clearSelectedTrack() => setState(() {
+    _selectedTrack = null;
+    _selectedTrackPointIndex = null;
+  });
 
   String _rate(double? value) =>
       value == null ? '—' : '${value.toStringAsFixed(1)}%';
@@ -760,14 +802,11 @@ class _DeviceDetailsState extends State<DeviceDetails> {
                                           '${_selectedTrack!.day.day.toString().padLeft(2, '0')} 轨迹',
                                         ),
                                         subtitle: Text(
-                                          '${_selectedTrack!.points.length} 点 · '
-                                          '${formatMeters(_selectedTrack!.distanceMeters)}',
+                                          _selectedTrackSummaryText(),
                                         ),
                                         trailing: IconButton(
                                           tooltip: '清除地图轨迹',
-                                          onPressed: () => setState(
-                                            () => _selectedTrack = null,
-                                          ),
+                                          onPressed: _clearSelectedTrack,
                                           icon: const Icon(Icons.close),
                                         ),
                                       ),
@@ -784,6 +823,9 @@ class _DeviceDetailsState extends State<DeviceDetails> {
                                 maps: maps,
                                 deviceId: id,
                                 track: _selectedTrack,
+                                selectedTrackPointIndex:
+                                    _selectedTrackPointIndex,
+                                trackPointJumpToken: _trackPointJumpToken,
                                 renderTiles: widget.renderTiles,
                               ),
                             ),
@@ -879,6 +921,7 @@ class _DeviceDetailsState extends State<DeviceDetails> {
                             deviceName: state.nameOf(record),
                             onClose: _closeTrackPanel,
                             onSelectTrack: _selectTrack,
+                            onSelectPoint: _selectTrackPoint,
                             onTrackDeleted: _trackDeleted,
                           ),
                         ),

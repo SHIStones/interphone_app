@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:interphone_app/domain/map_models.dart';
 import 'package:interphone_app/domain/telemetry.dart';
 import 'package:interphone_app/services/app_state.dart';
 import 'package:interphone_app/services/map_store.dart';
@@ -238,6 +239,21 @@ void main() {
       point(20, 38.0008, 114.4848),
       point(10, 38.0014, 114.4856),
     ]);
+    final storedTrack = state.trackStore
+        .searchTracks(
+          'AABBCCDD',
+          from: DateTime(now.year, now.month, now.day),
+          to: now,
+        )
+        .single;
+    final secondPoint = storedTrack.points[1];
+    final secondPointTime =
+        '${secondPoint.receivedAt.year.toString().padLeft(4, '0')}-'
+        '${secondPoint.receivedAt.month.toString().padLeft(2, '0')}-'
+        '${secondPoint.receivedAt.day.toString().padLeft(2, '0')} '
+        '${secondPoint.receivedAt.hour.toString().padLeft(2, '0')}:'
+        '${secondPoint.receivedAt.minute.toString().padLeft(2, '0')}:'
+        '${secondPoint.receivedAt.second.toString().padLeft(2, '0')}';
 
     await tester.pumpWidget(
       MaterialApp(
@@ -269,13 +285,75 @@ void main() {
     await tester.tap(find.byKey(const Key('track-search')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('track-results')), findsOneWidget);
+    expect(find.byKey(const Key('track-point-row-1-1')), findsOneWidget);
+    expect(find.byKey(const Key('track-point-row-1-2')), findsOneWidget);
+    expect(find.text('点位 1'), findsOneWidget);
+    expect(find.textContaining(secondPointTime), findsOneWidget);
     expect(find.byType(PolylineLayer), findsNothing);
-    await tester.tap(find.textContaining('3 点').first);
+    await tester.tap(find.byKey(const Key('track-show-all-1')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('selected-track-summary')), findsOneWidget);
     expect(find.byType(PolylineLayer), findsOneWidget);
-    expect(find.byKey(const Key('track-start-marker')), findsOneWidget);
-    expect(find.byKey(const Key('track-end-marker')), findsOneWidget);
+    final mapMarkers = tester
+        .widget<MarkerLayer>(find.byType(MarkerLayer))
+        .markers
+        .map((marker) => marker.key);
+    expect(
+      mapMarkers,
+      containsAll(const [
+        ValueKey<String>('track-point-marker-1'),
+        ValueKey<String>('track-point-marker-2'),
+        ValueKey<String>('track-point-marker-3'),
+      ]),
+    );
+    expect(find.byKey(const Key('track-point-label-1')), findsOneWidget);
+    expect(find.text('开始'), findsOneWidget);
+    expect(find.text('结束'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('device-track-open')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('track-search')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('track-point-row-1-2')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已定位到点位 2'), findsOneWidget);
+    expect(
+      tester
+          .widget<FlutterMap>(find.byType(FlutterMap))
+          .mapController!
+          .camera
+          .center,
+      sourcePosition(secondPoint.position, maps.source.gcj02),
+    );
+    expect(
+      tester
+          .widget<FlutterMap>(find.byType(FlutterMap))
+          .mapController!
+          .camera
+          .zoom,
+      20,
+    );
+    expect(
+      find.byKey(const Key('selected-track-point-marker')),
+      findsOneWidget,
+    );
+    expect(find.text('点位 2'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('device-track-open')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('track-search')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('track-show-all-1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('selected-track-point-marker')), findsNothing);
+    expect(
+      tester
+          .widget<FlutterMap>(find.byType(FlutterMap))
+          .mapController!
+          .camera
+          .zoom,
+      lessThan(20),
+    );
 
     await tester.tap(find.byKey(const Key('device-track-open')));
     await tester.pumpAndSettle();

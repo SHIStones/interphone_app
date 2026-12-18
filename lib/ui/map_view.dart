@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -81,6 +82,8 @@ class DeviceMap extends StatefulWidget {
     required this.maps,
     this.deviceId,
     this.track,
+    this.selectedTrackPointIndex,
+    this.trackPointJumpToken = 0,
     this.renderTiles = true,
     this.onDeviceTap,
   });
@@ -88,6 +91,8 @@ class DeviceMap extends StatefulWidget {
   final MapStore maps;
   final String? deviceId;
   final DeviceTrack? track;
+  final int? selectedTrackPointIndex;
+  final int trackPointJumpToken;
   final bool renderTiles;
   final ValueChanged<String>? onDeviceTap;
   @override
@@ -101,10 +106,21 @@ class _DeviceMapState extends State<DeviceMap> {
   bool _hadPhonePosition = false;
   String? _lastMapIdentity;
   String? _lastTrackIdentity;
+  int? _lastSelectedTrackPointIndex;
+  int? _lastTrackPointJumpToken;
+  bool _showTrackPointNumbers = false;
+  late final StreamSubscription<MapEvent> _mapEventSubscription;
 
   @override
   void initState() {
     super.initState();
+    _mapEventSubscription = controller.mapEventStream.listen((_) {
+      if (!mounted) return;
+      final showNumbers = controller.camera.zoom >= 19.5;
+      if (showNumbers != _showTrackPointNumbers) {
+        setState(() => _showTrackPointNumbers = showNumbers);
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && widget.deviceId == null && phonePosition == null) {
         widget.state.locate();
@@ -185,6 +201,7 @@ class _DeviceMapState extends State<DeviceMap> {
 
   @override
   void dispose() {
+    unawaited(_mapEventSubscription.cancel());
     controller.dispose();
     super.dispose();
   }
@@ -204,11 +221,28 @@ class _DeviceMapState extends State<DeviceMap> {
         ? null
         : '${widget.track!.deviceId}/${widget.track!.startedAt.microsecondsSinceEpoch}/'
               '${widget.track!.endedAt.microsecondsSinceEpoch}';
-    if (_ready &&
-        ((!_hadPoints && currentPoints.isNotEmpty) ||
-            (!_hadPhonePosition && phone != null && currentPoints.isEmpty) ||
-            _lastMapIdentity != identity ||
-            _lastTrackIdentity != trackIdentity)) {
+    final selectedPointIndex = widget.selectedTrackPointIndex;
+    final canJumpToSelectedPoint =
+        selectedPointIndex != null &&
+        selectedPointIndex >= 0 &&
+        selectedPointIndex < currentTrackPoints.length;
+    final shouldJumpToSelectedPoint =
+        _ready &&
+        canJumpToSelectedPoint &&
+        _lastTrackPointJumpToken != widget.trackPointJumpToken;
+    final shouldFit =
+        (!_hadPoints && currentPoints.isNotEmpty) ||
+        (!_hadPhonePosition && phone != null && currentPoints.isEmpty) ||
+        _lastMapIdentity != identity ||
+        _lastTrackIdentity != trackIdentity ||
+        (_lastSelectedTrackPointIndex != null && selectedPointIndex == null);
+    if (shouldJumpToSelectedPoint) {
+      _lastTrackPointJumpToken = widget.trackPointJumpToken;
+      final selectedPoint = currentTrackPoints[selectedPointIndex];
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _ready) controller.move(selectedPoint, 20);
+      });
+    } else if (_ready && shouldFit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _ready) fit();
       });
@@ -217,6 +251,7 @@ class _DeviceMapState extends State<DeviceMap> {
     _hadPhonePosition = phone != null;
     _lastMapIdentity = identity;
     _lastTrackIdentity = trackIdentity;
+    _lastSelectedTrackPointIndex = selectedPointIndex;
     final initial =
         currentTrackPoints.firstOrNull ??
         currentPoints.firstOrNull ??
@@ -239,15 +274,24 @@ class _DeviceMapState extends State<DeviceMap> {
                 : 4,
             onMapReady: () {
               _ready = true;
-              if (currentPoints.length > 1 ||
+              if (currentTrackPoints.isNotEmpty ||
+                  currentPoints.length > 1 ||
                   (widget.deviceId == null &&
                       currentPoints.isNotEmpty &&
                       phone != null)) {
-                // Fitting before the first layout gives flutter_map a zero-sized
-                // viewport, so it requests one or two tiles for a bogus camera
-                // and the map stays blank until the user pans. Wait one frame.
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) fit();
+                  if (!mounted) return;
+                  final pointIndex = widget.selectedTrackPointIndex;
+                  final hasPoint =
+                      pointIndex != null &&
+                      pointIndex >= 0 &&
+                      pointIndex < trackPoints.length;
+                  if (hasPoint) {
+                    _lastTrackPointJumpToken = widget.trackPointJumpToken;
+                    controller.move(trackPoints[pointIndex], 20);
+                  } else {
+                    fit();
+                  }
                 });
               }
             },
@@ -374,14 +418,34 @@ class _DeviceMapState extends State<DeviceMap> {
                     ),
                   ),
                 if (currentTrackPoints.isNotEmpty)
+                  for (
+                    var pointIndex = 0;
+                    pointIndex < currentTrackPoints.length;
+                    pointIndex++
+                  )
+                    Marker(
+                      key: ValueKey<String>(
+                        'track-point-marker-${pointIndex + 1}',
+                      ),
+                      point: currentTrackPoints[pointIndex],
+                      width: _showTrackPointNumbers ? 18 : 7,
+                      height: _showTrackPointNumbers ? 18 : 7,
+                      child: _TrackPointBadge(
+                        pointNumber: pointIndex + 1,
+                        selected: pointIndex == selectedPointIndex,
+                        showNumber: _showTrackPointNumbers,
+                      ),
+                    ),
+                if (currentTrackPoints.isNotEmpty)
                   Marker(
                     key: const Key('track-start-marker'),
                     point: currentTrackPoints.first,
-                    width: 36,
-                    height: 42,
-                    child: const Icon(
-                      Icons.play_circle_fill,
-                      size: 34,
+                    width: 86,
+                    height: 44,
+                    alignment: Alignment.topCenter,
+                    child: const _TrackEndpointMarker(
+                      label: '开始',
+                      icon: Icons.play_arrow_rounded,
                       color: Color(0xFF318079),
                     ),
                   ),
@@ -389,12 +453,24 @@ class _DeviceMapState extends State<DeviceMap> {
                   Marker(
                     key: const Key('track-end-marker'),
                     point: currentTrackPoints.last,
-                    width: 36,
-                    height: 42,
-                    child: const Icon(
-                      Icons.flag_circle,
-                      size: 34,
+                    width: 86,
+                    height: 44,
+                    alignment: Alignment.topCenter,
+                    child: const _TrackEndpointMarker(
+                      label: '结束',
+                      icon: Icons.flag_rounded,
                       color: Color(0xFFBA3445),
+                    ),
+                  ),
+                if (canJumpToSelectedPoint)
+                  Marker(
+                    key: const Key('selected-track-point-marker'),
+                    point: currentTrackPoints[selectedPointIndex],
+                    width: 86,
+                    height: 44,
+                    alignment: Alignment.topCenter,
+                    child: _SelectedTrackPointMarker(
+                      pointNumber: selectedPointIndex + 1,
                     ),
                   ),
               ],
@@ -417,6 +493,7 @@ class _DeviceMapState extends State<DeviceMap> {
                 '${widget.maps.offlineOnly ? '离线地图' : widget.maps.source.name}'
                 ' · ${records.length} 台对讲机'
                 '${widget.track == null ? '' : ' · 轨迹 ${currentTrackPoints.length} 点'}'
+                '${widget.track == null || _showTrackPointNumbers ? '' : ' · 放大查看点位号'}'
                 '${phone == null ? '' : ' · 手机已定位'}',
                 style: const TextStyle(fontSize: 12),
               ),
@@ -587,6 +664,140 @@ class MapCompass extends StatelessWidget {
           ),
         ],
       ),
+    ),
+  );
+}
+
+class _TrackPointBadge extends StatelessWidget {
+  const _TrackPointBadge({
+    required this.pointNumber,
+    required this.selected,
+    required this.showNumber,
+  });
+
+  final int pointNumber;
+  final bool selected;
+  final bool showNumber;
+
+  @override
+  Widget build(BuildContext context) {
+    final number = pointNumber.toString();
+    final foreground = selected
+        ? const Color(0xFF523400)
+        : const Color(0xFF234B81);
+    return Semantics(
+      key: Key('track-point-label-$pointNumber'),
+      label: '轨迹点 $pointNumber',
+      child: Container(
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFFFFC857) : Colors.white,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: selected ? const Color(0xFF9A5D00) : const Color(0xFF2F67B2),
+            width: 1.5,
+          ),
+          boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 3)],
+        ),
+        alignment: Alignment.center,
+        child: showNumber
+            ? FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  number,
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: pointNumber >= 100 ? 7 : 9,
+                    fontWeight: FontWeight.w700,
+                    height: 1,
+                  ),
+                ),
+              )
+            : null,
+      ),
+    );
+  }
+}
+
+class _SelectedTrackPointMarker extends StatelessWidget {
+  const _SelectedTrackPointMarker({required this.pointNumber});
+
+  final int pointNumber;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '已选中轨迹点 $pointNumber',
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFC857),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFF9A5D00)),
+            boxShadow: const [
+              BoxShadow(color: Color(0x44000000), blurRadius: 4),
+            ],
+          ),
+          child: Text(
+            '点位 $pointNumber',
+            style: const TextStyle(
+              color: Color(0xFF523400),
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    ),
+  );
+}
+
+class _TrackEndpointMarker extends StatelessWidget {
+  const _TrackEndpointMarker({
+    required this.label,
+    required this.icon,
+    required this.color,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '轨迹$label',
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: const [
+              BoxShadow(color: Color(0x44000000), blurRadius: 4),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: Colors.white),
+              const SizedBox(width: 3),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
     ),
   );
 }

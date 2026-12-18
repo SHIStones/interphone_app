@@ -12,6 +12,7 @@ class DeviceTrackHistoryPanel extends StatefulWidget {
     required this.deviceName,
     required this.onClose,
     required this.onSelectTrack,
+    required this.onSelectPoint,
     required this.onTrackDeleted,
   });
 
@@ -20,6 +21,7 @@ class DeviceTrackHistoryPanel extends StatefulWidget {
   final String deviceName;
   final VoidCallback onClose;
   final ValueChanged<DeviceTrack> onSelectTrack;
+  final void Function(DeviceTrack track, int pointIndex) onSelectPoint;
   final ValueChanged<DeviceTrack> onTrackDeleted;
 
   @override
@@ -140,6 +142,8 @@ class _DeviceTrackHistoryPanelState extends State<DeviceTrackHistoryPanel> {
       '${date.hour.toString().padLeft(2, '0')}:'
       '${date.minute.toString().padLeft(2, '0')}:'
       '${date.second.toString().padLeft(2, '0')}';
+
+  String _pointTimestamp(DateTime date) => '${_date(date)} ${_time(date)}';
 
   String _range(DeviceTrack track) => track.startedAt.day == track.endedAt.day
       ? '${_time(track.startedAt)} – ${_time(track.endedAt)}'
@@ -269,29 +273,99 @@ class _DeviceTrackHistoryPanelState extends State<DeviceTrackHistoryPanel> {
                       return Card(
                         margin: EdgeInsets.zero,
                         color: const Color(0xFFEAF0FC),
-                        child: ListTile(
-                          key: Key('track-row-${track.day.toIso8601String()}'),
-                          onTap: () => widget.onSelectTrack(track),
-                          leading: const CircleAvatar(
-                            backgroundColor: Color(0xFFDDE7FC),
-                            foregroundColor: Color(0xFF496591),
-                            child: Icon(Icons.route),
-                          ),
-                          title: Text(_date(track.day)),
-                          subtitle: Text(
-                            '${_range(track)}\n'
-                            '${track.points.length} 点 · ${formatMeters(track.distanceMeters)}',
-                            maxLines: 2,
-                          ),
-                          isThreeLine: true,
-                          trailing: IconButton(
-                            key: Key(
-                              'track-delete-${track.day.toIso8601String()}',
+                        child: Column(
+                          children: [
+                            ListTile(
+                              key: Key(
+                                'track-row-${track.day.toIso8601String()}',
+                              ),
+                              onTap: () => widget.onSelectTrack(track),
+                              leading: const CircleAvatar(
+                                backgroundColor: Color(0xFFDDE7FC),
+                                foregroundColor: Color(0xFF496591),
+                                child: Icon(Icons.route),
+                              ),
+                              title: Text(_date(track.day)),
+                              subtitle: Text(
+                                '${_range(track)}\n'
+                                '${track.points.length} 点 · ${formatMeters(track.distanceMeters)}',
+                                maxLines: 2,
+                              ),
+                              isThreeLine: true,
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    key: Key('track-show-all-${index + 1}'),
+                                    tooltip: '在地图显示整段轨迹',
+                                    onPressed: () =>
+                                        widget.onSelectTrack(track),
+                                    icon: const Icon(Icons.map_outlined),
+                                  ),
+                                  IconButton(
+                                    key: Key(
+                                      'track-delete-${track.day.toIso8601String()}',
+                                    ),
+                                    tooltip: '删除这段轨迹',
+                                    onPressed: () => _delete(track),
+                                    icon: const Icon(Icons.delete_outline),
+                                  ),
+                                ],
+                              ),
                             ),
-                            tooltip: '删除这段轨迹',
-                            onPressed: () => _delete(track),
-                            icon: const Icon(Icons.delete_outline),
-                          ),
+                            ExpansionTile(
+                              key: Key(
+                                'track-points-${track.day.toIso8601String()}',
+                              ),
+                              initiallyExpanded: index == 0,
+                              tilePadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                              ),
+                              childrenPadding: const EdgeInsets.only(bottom: 8),
+                              title: Text('点位明细（${track.points.length}）'),
+                              children: [
+                                for (
+                                  var pointIndex = 0;
+                                  pointIndex < track.points.length;
+                                  pointIndex++
+                                )
+                                  ListTile(
+                                    key: Key(
+                                      'track-point-row-${index + 1}-${pointIndex + 1}',
+                                    ),
+                                    dense: true,
+                                    contentPadding: const EdgeInsets.only(
+                                      left: 24,
+                                      right: 16,
+                                    ),
+                                    leading: CircleAvatar(
+                                      radius: 14,
+                                      backgroundColor: const Color(0xFFDDE7FC),
+                                      foregroundColor: const Color(0xFF315D96),
+                                      child: Text(
+                                        '${pointIndex + 1}',
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    title: Text('点位 ${pointIndex + 1}'),
+                                    subtitle: Text(
+                                      _pointTimestamp(
+                                        track.points[pointIndex].receivedAt,
+                                      ),
+                                    ),
+                                    trailing: const Icon(
+                                      Icons.my_location_outlined,
+                                      size: 18,
+                                    ),
+                                    onTap: () =>
+                                        widget.onSelectPoint(track, pointIndex),
+                                  ),
+                              ],
+                            ),
+                          ],
                         ),
                       );
                     },
