@@ -451,6 +451,22 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     });
   }
 
+  Future<void> _readGnss() async {
+    if (!widget.state.ble.ready) {
+      setState(() {
+        messageIsError = true;
+        message = '请先在蓝牙页连接设备并启用收发通道';
+      });
+      return;
+    }
+    await _run('读取 GNSS 状态', () async {
+      for (final param in const [0x23, 0x24, 0x25, 0x26]) {
+        await client.read(param);
+      }
+      return _ConfigResult.completed;
+    });
+  }
+
   /// 校验一个数值输入框；不合法时抛中文说明。
   void _put(
     List<_ProposedConfigValue> into,
@@ -808,6 +824,8 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                   0x14,
                   '静噪',
                   '1–62，默认 8',
+                  helper: '数值越大，底噪越少，但弱信号也可能听不到。有底噪或无信号时误开，可每次加 1–2；弱信号被切掉时，每次减 1–2。默认 8 起步，边收听边调整。',
+                  helperMaxLines: 5,
                 ),
                 const SizedBox(height: 8),
                 _readOnlyRow('config-ro-region', 0x13),
@@ -873,6 +891,28 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                   onPressed: busy ? null : _writeBluetooth,
                   child: const Text('写入蓝牙身份（会断开连接）'),
                 ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            _section(
+              title: 'GNSS 状态',
+              note:
+                  '通讯正常表示 MCU 最近 3 秒内收到模组原始数据；卫星数为参与定位解算的 GGA 卫星数。'
+                  'UTC 时间按 UTC 显示；定位与授时状态分别判断。使用本节刷新仅读取 GNSS 状态，不重读其他参数。',
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const Key('config-read-gnss'),
+                    onPressed: busy ? null : _readGnss,
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('刷新 GNSS 状态'),
+                  ),
+                ),
+                _readOnlyRow('config-ro-gnss-communication', 0x23),
+                _readOnlyRow('config-ro-gnss-satellites', 0x24),
+                _readOnlyRow('config-ro-gnss-utc', 0x25),
+                _readOnlyRow('config-ro-gnss-fix', 0x26),
               ],
             ),
             const SizedBox(height: 24),
@@ -955,6 +995,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     String label,
     String range, {
     String? helper,
+    int? helperMaxLines,
     bool dense = false,
   }) {
     final isFrequency = param == 0x03 || param == 0x04;
@@ -972,7 +1013,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
           labelText: label,
           suffixText: isFrequency ? _hz(controller.text) : null,
           helperText: hint,
-          helperMaxLines: isFrequency ? 5 : 2,
+          helperMaxLines: helperMaxLines ?? (isFrequency ? 5 : 2),
           isDense: dense,
         ),
       ),

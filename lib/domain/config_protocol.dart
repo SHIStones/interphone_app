@@ -324,6 +324,7 @@ class ConfigParam {
 
   String describe(List<int> data) {
     if (kind == ConfigKind.text) {
+      if (id == 0x25 && data.isEmpty) return '未知';
       final text = String.fromCharCodes(
         data.where((b) => b >= 0x20 && b <= 0x7E),
       );
@@ -331,6 +332,7 @@ class ConfigParam {
     }
     if (data.length != configNumberBytes) return hexBytes(data);
     final value = decodeU32(data);
+    if (id == 0x24 && value == 0xFFFFFFFF) return '未知';
     if (options.isNotEmpty) return options[value] ?? '$value（未定义）';
     if (id == 0x11) {
       if (value == 0) return '无亚音';
@@ -517,7 +519,7 @@ const List<ConfigParam> configParams = [
     kind: ConfigKind.number,
     min: 1,
     max: 62,
-    note: '对应 AT1846S 的 RSSI 阈值寄存器，默认 8。',
+    note: '无单位，范围 1–62，默认 8；数值越大，RSSI 静噪门限越高，弱信号越容易被压制。',
   ),
   ConfigParam(
     id: 0x20,
@@ -543,6 +545,44 @@ const List<ConfigParam> configParams = [
     note:
         '未定位时所有模式及定位后 PERIODIC 模式的 JSON 上报周期，默认 30000 ms；'
         '写入后立即生效并保存到独立键 bt_report，不复位蓝牙模块。',
+  ),
+  ConfigParam(
+    id: 0x23,
+    name: 'GNSS 串口通信',
+    kind: ConfigKind.number,
+    readOnly: true,
+    min: 0,
+    max: 1,
+    options: {0: '未收到模组数据', 1: '通讯正常'},
+    note: 'MCU 最近 3 秒内是否从 GNSS 模组串口收到原始字节；不依赖定位结果。',
+  ),
+  ConfigParam(
+    id: 0x24,
+    name: 'GNSS 定位卫星数',
+    kind: ConfigKind.number,
+    readOnly: true,
+    min: 0,
+    max: 255,
+    unit: ' 颗',
+    note: 'GGA 报文中参与本次定位解算的卫星数；星数数据过期或无效时显示“未知”。',
+  ),
+  ConfigParam(
+    id: 0x25,
+    name: 'GNSS UTC 时间',
+    kind: ConfigKind.text,
+    readOnly: true,
+    maxLength: 23,
+    note: 'UTC 日期时间，格式 YYYY-MM-DD HH:MM:SS.mmm；尚未授时则显示“未知”。',
+  ),
+  ConfigParam(
+    id: 0x26,
+    name: 'GNSS 定位状态',
+    kind: ConfigKind.number,
+    readOnly: true,
+    min: 0,
+    max: 3,
+    options: {0: '未收到有效语句', 1: '搜索中', 2: '已定位', 3: '数据超时'},
+    note: '按有效 NMEA 语句与最近定位数据的新鲜度判断；定位和 UTC 分别判定。',
   ),
 ];
 

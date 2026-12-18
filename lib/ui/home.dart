@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../domain/device_tracks.dart';
 import '../domain/telemetry.dart';
 import '../services/app_state.dart';
 import '../services/map_store.dart';
 import 'bluetooth_page.dart';
 import 'config_page.dart';
 import 'deleted_page.dart';
+import 'device_track_history.dart';
 import 'map_view.dart';
 import 'offline_page.dart';
 import 'settings_page.dart';
@@ -235,6 +237,8 @@ class DeviceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final presence = state.presenceOf(device);
+    final reception = state.receptionStatsOf(device.id);
+    final isLocalGateway = state.isLocalGateway(device);
     final offline = presence == Presence.offline;
     final row = InkWell(
       onTap: onTap,
@@ -306,15 +310,11 @@ class DeviceRow extends StatelessWidget {
                     runSpacing: 6,
                     children: [
                       Text(
-                        device.id == state.localId
-                            ? '信噪比 —'
-                            : '信噪比 ${device.snr} dB',
+                        isLocalGateway ? '信噪比 —' : '信噪比 ${device.snr} dB',
                         style: const TextStyle(fontSize: 12),
                       ),
                       Text(
-                        device.id == state.localId
-                            ? '信号 —'
-                            : '信号 ${device.rssi} dBm',
+                        isLocalGateway ? '信号 —' : '信号 ${device.rssi} dBm',
                         style: const TextStyle(fontSize: 12),
                       ),
                     ],
@@ -341,18 +341,28 @@ class DeviceRow extends StatelessWidget {
                         '距手机 ${state.distanceTo(device)}',
                         style: const TextStyle(fontSize: 12),
                       ),
-                      Text(
-                        '收到 ${state.packetsOf(device.id)} 次',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      if (device.id == state.localId)
+                      if (isLocalGateway)
                         const Text(
-                          '本机',
+                          '本机网关（自身 BLE 上报不计入 LoRa 收到数）',
                           style: TextStyle(
                             fontSize: 12,
                             color: Color(0xFF3E78BE),
                           ),
+                        )
+                      else ...[
+                        Text(
+                          '收到 ${reception.total} 次',
+                          style: const TextStyle(fontSize: 12),
                         ),
+                        Text(
+                          '近1分 ${reception.lastMinute} 次',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        Text(
+                          '近1时 ${reception.lastHour} 次',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
                       if (!device.hasPosition)
                         const Text(
                           '待定位',
@@ -376,10 +386,26 @@ class DeviceRow extends StatelessWidget {
       opacity: 0.55,
       child: ColorFiltered(
         colorFilter: const ColorFilter.matrix(<double>[
-          0.2126, 0.7152, 0.0722, 0, 0,
-          0.2126, 0.7152, 0.0722, 0, 0,
-          0.2126, 0.7152, 0.0722, 0, 0,
-          0, 0, 0, 1, 0,
+          0.2126,
+          0.7152,
+          0.0722,
+          0,
+          0,
+          0.2126,
+          0.7152,
+          0.0722,
+          0,
+          0,
+          0.2126,
+          0.7152,
+          0.0722,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
         ]),
         child: row,
       ),
@@ -387,7 +413,7 @@ class DeviceRow extends StatelessWidget {
   }
 }
 
-class DeviceDetails extends StatelessWidget {
+class DeviceDetails extends StatefulWidget {
   const DeviceDetails({
     super.key,
     required this.state,
@@ -399,7 +425,35 @@ class DeviceDetails extends StatelessWidget {
   final MapStore maps;
   final String id;
   final bool renderTiles;
-  Future<void> rename(BuildContext context, DeviceRecord record) async {
+
+  @override
+  State<DeviceDetails> createState() => _DeviceDetailsState();
+}
+
+class _DeviceDetailsState extends State<DeviceDetails> {
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _mapKey = GlobalKey();
+  DeviceTrack? _selectedTrack;
+  bool _trackPanelOpen = false;
+  double _horizontalDrag = 0;
+
+  AppState get state => widget.state;
+  MapStore get maps => widget.maps;
+  String get id => widget.id;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(state.refreshLoraPeriod());
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> rename(DeviceRecord record) async {
     final controller = TextEditingController(text: state.aliases[id] ?? '');
     final value = await showDialog<String>(
       context: context,
@@ -422,7 +476,135 @@ class DeviceDetails extends StatelessWidget {
         ],
       ),
     );
+    controller.dispose();
     if (value != null) await state.rename(id, value);
+  }
+
+  void _openTrackPanel() => setState(() => _trackPanelOpen = true);
+
+  void _closeTrackPanel() => setState(() => _trackPanelOpen = false);
+
+  void _selectTrack(DeviceTrack track) {
+    setState(() {
+      _selectedTrack = track;
+      _trackPanelOpen = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final mapContext = _mapKey.currentContext;
+      if (mounted && mapContext != null) {
+        Scrollable.ensureVisible(
+          mapContext,
+          alignment: 0.45,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  void _trackDeleted(DeviceTrack track) {
+    final selected = _selectedTrack;
+    if (selected?.deviceId == track.deviceId &&
+        selected?.startedAt == track.startedAt &&
+        selected?.endedAt == track.endedAt) {
+      setState(() => _selectedTrack = null);
+    }
+  }
+
+  String _rate(double? value) =>
+      value == null ? '—' : '${value.toStringAsFixed(1)}%';
+
+  String _periodText(String deviceId) {
+    final milliseconds = state.loraPeriodForDevice(deviceId);
+    if (milliseconds == null) {
+      return state.loraPeriodLoading ? '正在读取设备周期…' : '尚未读取设备 LoRa 周期';
+    }
+    if (milliseconds % 1000 == 0) return '${milliseconds ~/ 1000} 秒';
+    return '${(milliseconds / 1000).toStringAsFixed(1)} 秒';
+  }
+
+  Widget _receptionBlock(DeviceRecord record) {
+    if (state.isLocalGateway(record)) {
+      return Container(
+        key: const Key('device-reception-stats'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEAF0FC),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'LoRa 接收统计',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            SizedBox(height: 4),
+            Text(
+              '本机网关的 BLE 周期状态上报不是 LoRa 接收记录，接收次数与成功率不适用。',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+        ),
+      );
+    }
+    final stats = state.receptionStatsOf(record.id);
+    final minuteExpected = stats.expectedPerMinute;
+    final hourExpected = stats.expectedPerHour;
+    return Container(
+      key: const Key('device-reception-stats'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEAF0FC),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'LoRa 接收统计',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '按设备收到的记录统计 · 当前周期 ${_periodText(record.id)}',
+            style: const TextStyle(fontSize: 11, color: Color(0xFF69788E)),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 20,
+            runSpacing: 10,
+            children: [
+              _Metric('累计收到', '${stats.total} 条'),
+              _Metric('近 1 分钟', '${stats.lastMinute} 条'),
+              _Metric('近 1 小时', '${stats.lastHour} 条'),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '1 分钟成功率  ${_rate(stats.successPerMinute)}'
+            '${minuteExpected == null ? '（周期满 1 分钟后按小时统计）' : '（${stats.lastMinute}/$minuteExpected）'}',
+            style: const TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '1 小时成功率  ${_rate(stats.successPerHour)}'
+            '${hourExpected == null ? '（周期超过 1 小时，暂无理论值）' : '（${stats.lastHour}/$hourExpected）'}',
+            style: const TextStyle(fontSize: 12),
+          ),
+          if (state.loraPeriodForDevice(record.id) == null && !state.ble.ready)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '连接本机并读取设备参数后可计算周期成功率。',
+                style: TextStyle(fontSize: 11, color: Color(0xFF69788E)),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -436,11 +618,18 @@ class DeviceDetails extends StatelessWidget {
           actions: [
             if (record != null)
               IconButton(
+                key: const Key('device-track-open'),
+                tooltip: '查看历史轨迹',
+                onPressed: _openTrackPanel,
+                icon: const Icon(Icons.route_outlined),
+              ),
+            if (record != null)
+              IconButton(
                 tooltip: '修改名称',
-                onPressed: () => rename(context, record),
+                onPressed: () => rename(record),
                 icon: const Icon(Icons.edit_outlined),
               ),
-            if (record != null && record.id == state.localId)
+            if (record != null && state.isLocalGateway(record))
               IconButton(
                 key: const Key('device-config-action'),
                 tooltip: '设备参数',
@@ -456,107 +645,247 @@ class DeviceDetails extends StatelessWidget {
         ),
         body: record == null
             ? const Center(child: Text('记录已移除'))
-            : ListView(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(18),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Wrap(
-                          spacing: 8,
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final panelWidth = (constraints.maxWidth * 0.86)
+                      .clamp(300.0, 420.0)
+                      .toDouble();
+                  return Stack(
+                    children: [
+                      GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragStart: (_) => _horizontalDrag = 0,
+                        onHorizontalDragUpdate: (details) {
+                          _horizontalDrag += details.delta.dx;
+                        },
+                        onHorizontalDragEnd: (_) {
+                          if (!_trackPanelOpen && _horizontalDrag > 80) {
+                            _openTrackPanel();
+                          }
+                        },
+                        child: ListView(
+                          controller: _scrollController,
                           children: [
-                            Chip(label: Text(state.stateOf(record))),
-                            if (record.id == state.localId)
-                              const Chip(label: Text('本机')),
-                            if (record.sos)
-                              const Chip(
-                                label: Text('SOS 求救'),
-                                backgroundColor: Color(0xFFFBE3E5),
+                            Padding(
+                              padding: const EdgeInsets.all(18),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Wrap(
+                                    spacing: 8,
+                                    children: [
+                                      Chip(label: Text(state.stateOf(record))),
+                                      if (state.isLocalGateway(record))
+                                        const Chip(label: Text('本机')),
+                                      if (record.sos)
+                                        const Chip(
+                                          label: Text('SOS 求救'),
+                                          backgroundColor: Color(0xFFFBE3E5),
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 28,
+                                    runSpacing: 14,
+                                    children: [
+                                      _Metric('电量', '${record.battery}%'),
+                                      _Metric(
+                                        '信号强度',
+                                        state.isLocalGateway(record)
+                                            ? '—'
+                                            : '${record.rssi} dBm',
+                                      ),
+                                      _Metric(
+                                        '信噪比',
+                                        state.isLocalGateway(record)
+                                            ? '—'
+                                            : '${record.snr} dB',
+                                      ),
+                                      _Metric('距手机', state.distanceTo(record)),
+                                      _Metric('发送槽号', '${record.slot}'),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    '设备编号  ${record.id}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    '设备时间  ${record.time.isEmpty ? '尚未授时' : record.time}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    '手机收取  ${record.receivedAt.toLocal().toString().split('.').first}',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                  if (record.transmissions != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 5),
+                                      child: Text(
+                                        'LoRa 发射  启动 ${record.transmissions!['started']} · 完成 ${record.transmissions!['done']} · 失败 ${record.transmissions!['failed']}',
+                                        style: const TextStyle(fontSize: 13),
+                                      ),
+                                    ),
+                                  const SizedBox(height: 12),
+                                  _receptionBlock(record),
+                                  const SizedBox(height: 14),
+                                  SelectableText(
+                                    record.hasPosition
+                                        ? '纬度 ${record.latitude.toStringAsFixed(6)}  经度 ${record.longitude.toStringAsFixed(6)}'
+                                        : '当前没有有效位置',
+                                    style: const TextStyle(
+                                      color: Color(0xFF496591),
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _RelativeBlock(
+                                    key: const Key('device-relative-block'),
+                                    state: state,
+                                    record: record,
+                                  ),
+                                  if (_selectedTrack != null) ...[
+                                    const SizedBox(height: 12),
+                                    Card(
+                                      key: const Key('selected-track-summary'),
+                                      color: const Color(0xFFEAF0FC),
+                                      child: ListTile(
+                                        leading: const Icon(Icons.route),
+                                        title: Text(
+                                          '已显示 ${_selectedTrack!.day.year}-'
+                                          '${_selectedTrack!.day.month.toString().padLeft(2, '0')}-'
+                                          '${_selectedTrack!.day.day.toString().padLeft(2, '0')} 轨迹',
+                                        ),
+                                        subtitle: Text(
+                                          '${_selectedTrack!.points.length} 点 · '
+                                          '${formatMeters(_selectedTrack!.distanceMeters)}',
+                                        ),
+                                        trailing: IconButton(
+                                          tooltip: '清除地图轨迹',
+                                          onPressed: () => setState(
+                                            () => _selectedTrack = null,
+                                          ),
+                                          icon: const Icon(Icons.close),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
+                            ),
+                            SizedBox(
+                              key: _mapKey,
+                              height: MediaQuery.sizeOf(context).height * 0.48,
+                              child: DeviceMap(
+                                state: state,
+                                maps: maps,
+                                deviceId: id,
+                                track: _selectedTrack,
+                                renderTiles: widget.renderTiles,
+                              ),
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Text(
+                                '位置取自设备上报；轨迹仅包含手机已收到的有效定位点。',
+                                style: TextStyle(
+                                  color: Color(0xFF69788E),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 28,
-                          runSpacing: 14,
-                          children: [
-                            _Metric('电量', '${record.battery}%'),
-                            _Metric(
-                              '信号强度',
-                              record.id == state.localId
-                                  ? '—'
-                                  : '${record.rssi} dBm',
-                            ),
-                            _Metric(
-                              '信噪比',
-                              record.id == state.localId
-                                  ? '—'
-                                  : '${record.snr} dB',
-                            ),
-                            _Metric('距手机', state.distanceTo(record)),
-                            _Metric('发送槽号', '${record.slot}'),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          '设备编号  ${record.id}',
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          '设备时间  ${record.time.isEmpty ? '尚未授时' : record.time}',
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          '手机收取  ${record.receivedAt.toLocal().toString().split('.').first}',
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                        if (record.transmissions != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 5),
-                            child: Text(
-                              'LoRa 发射  启动 ${record.transmissions!['started']} · 完成 ${record.transmissions!['done']} · 失败 ${record.transmissions!['failed']}',
-                              style: const TextStyle(fontSize: 13),
+                      ),
+                      if (!_trackPanelOpen)
+                        Positioned(
+                          right: 0,
+                          top: constraints.maxHeight * 0.38,
+                          child: GestureDetector(
+                            key: const Key('device-track-edge-tab'),
+                            onTap: _openTrackPanel,
+                            onHorizontalDragStart: (_) => _horizontalDrag = 0,
+                            onHorizontalDragUpdate: (details) {
+                              _horizontalDrag += details.delta.dx;
+                            },
+                            onHorizontalDragEnd: (_) {
+                              if (_horizontalDrag > 12) _openTrackPanel();
+                            },
+                            child: Container(
+                              width: 38,
+                              height: 124,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFDDE7FC),
+                                borderRadius: BorderRadius.horizontal(
+                                  left: Radius.circular(12),
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Color(0x22000000),
+                                    blurRadius: 8,
+                                    offset: Offset(-2, 2),
+                                  ),
+                                ],
+                              ),
+                              child: const Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.route_outlined, size: 18),
+                                  SizedBox(height: 5),
+                                  RotatedBox(
+                                    quarterTurns: 1,
+                                    child: Text(
+                                      '轨迹',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        const SizedBox(height: 14),
-                        SelectableText(
-                          record.hasPosition
-                              ? '纬度 ${record.latitude.toStringAsFixed(6)}  经度 ${record.longitude.toStringAsFixed(6)}'
-                              : '当前没有有效位置',
-                          style: const TextStyle(
-                            color: Color(0xFF496591),
-                            fontSize: 13,
+                        ),
+                      if (_trackPanelOpen)
+                        Positioned.fill(
+                          child: GestureDetector(
+                            key: const Key('track-panel-barrier'),
+                            onTap: _closeTrackPanel,
+                            child: const ColoredBox(color: Color(0x55000000)),
                           ),
                         ),
-                        const SizedBox(height: 12),
-                        _RelativeBlock(
-                          key: const Key('device-relative-block'),
-                          state: state,
-                          record: record,
+                      AnimatedPositioned(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        top: 0,
+                        bottom: 0,
+                        right: _trackPanelOpen ? 0 : -panelWidth,
+                        width: panelWidth,
+                        child: GestureDetector(
+                          onHorizontalDragStart: (_) => _horizontalDrag = 0,
+                          onHorizontalDragUpdate: (details) {
+                            _horizontalDrag += details.delta.dx;
+                          },
+                          onHorizontalDragEnd: (_) {
+                            if (_horizontalDrag < -55) _closeTrackPanel();
+                          },
+                          child: DeviceTrackHistoryPanel(
+                            state: state,
+                            deviceId: record.id,
+                            deviceName: state.nameOf(record),
+                            onClose: _closeTrackPanel,
+                            onSelectTrack: _selectTrack,
+                            onTrackDeleted: _trackDeleted,
+                          ),
                         ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(
-                    height: MediaQuery.sizeOf(context).height * 0.48,
-                    child: DeviceMap(
-                      state: state,
-                      maps: maps,
-                      deviceId: id,
-                      renderTiles: renderTiles,
-                    ),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text(
-                      '位置取自设备上报；历史记录不代表设备仍在原地。',
-                      style: TextStyle(color: Color(0xFF69788E), fontSize: 12),
-                    ),
-                  ),
-                ],
+                      ),
+                    ],
+                  );
+                },
               ),
       );
     },
@@ -738,7 +1067,9 @@ class ProfilePage extends StatelessWidget {
         trailing: const Icon(Icons.chevron_right),
         onTap: () => Navigator.push(
           context,
-          MaterialPageRoute<void>(builder: (_) => DeletedDevicesPage(state: state)),
+          MaterialPageRoute<void>(
+            builder: (_) => DeletedDevicesPage(state: state),
+          ),
         ),
       ),
       const Divider(height: 1),
@@ -764,7 +1095,9 @@ class ProfilePage extends StatelessWidget {
             Text(
               state.phoneLatitude == null
                   ? '手机定位尚未获取'
-                  : '手机位置：${state.phoneLatitude!.toStringAsFixed(6)}, ${state.phoneLongitude!.toStringAsFixed(6)}',
+                  : '${state.phonePositionSimulated ? '模拟手机位置' : '手机位置'}：'
+                        '${state.phoneLatitude!.toStringAsFixed(6)}, '
+                        '${state.phoneLongitude!.toStringAsFixed(6)}',
               textAlign: TextAlign.center,
             ),
             if (state.phonePositionAt != null)
@@ -790,7 +1123,7 @@ class ProfilePage extends StatelessWidget {
       Padding(
         padding: const EdgeInsets.only(bottom: 16),
         child: Text(
-          '同行对讲 0.2.0',
+          '同行对讲 0.3.0',
           style: const TextStyle(fontSize: 12, color: Color(0xFF7B8798)),
         ),
       ),

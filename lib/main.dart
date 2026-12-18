@@ -8,14 +8,19 @@ import 'package:path_provider/path_provider.dart';
 import 'services/app_state.dart';
 import 'services/ble_link.dart';
 import 'services/map_store.dart';
+import 'services/track_store.dart';
 import 'ui/home.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final state = AppState(ReactiveBleLink());
+  final support = await getApplicationSupportDirectory();
+  final state = AppState(
+    ReactiveBleLink(),
+    autoReadLoraPeriod: true,
+    trackStore: TrackStore.persistent('${support.path}/device_tracks.sqlite3'),
+  );
   final maps = MapStore();
   await state.initialize();
-  final support = await getApplicationSupportDirectory();
   await maps.initialize(Directory('${support.path}/maps'));
   runApp(InterphoneApp(state: state, maps: maps));
 }
@@ -60,6 +65,9 @@ class _InterphoneAppState extends State<InterphoneApp>
   Widget build(BuildContext context) => MaterialApp(
     title: '同行对讲',
     debugShowCheckedModeBanner: false,
+    locale: const Locale('zh'),
+    supportedLocales: const [Locale('zh')],
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
     theme: ThemeData(
       useMaterial3: true,
       colorScheme: ColorScheme.fromSeed(

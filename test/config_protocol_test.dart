@@ -34,21 +34,36 @@ void main() {
       ],
     );
     expect(
-      encodeConfigResponse(cmd: 0x01, param: 0x01, data: [0x10, 0x27, 0x00, 0x00]),
+      encodeConfigResponse(
+        cmd: 0x01,
+        param: 0x01,
+        data: [0x10, 0x27, 0x00, 0x00],
+      ),
       [0x55, 0xAA, 0x81, 0x01, 0x00, 0x04, 0x10, 0x27, 0x00, 0x00, 0xCE],
     );
-    expect(
-      encodeConfigResponse(cmd: 0x02, param: 0x14),
-      [0x55, 0xAA, 0x82, 0x14, 0x00, 0x00, 0x14],
-    );
+    expect(encodeConfigResponse(cmd: 0x02, param: 0x14), [
+      0x55,
+      0xAA,
+      0x82,
+      0x14,
+      0x00,
+      0x00,
+      0x14,
+    ]);
     expect(
       encodeConfigNotification(param: 0x10, inst: 0x02, data: encodeU32(2)),
       [0x55, 0xAA, 0x05, 0x10, 0x02, 0x04, 0x02, 0x00, 0x00, 0x00, 0x7D],
     );
-    expect(
-      encodeConfigResponse(cmd: 0x01, param: 0x7F, data: [0x02]),
-      [0x55, 0xAA, 0x81, 0x7F, 0x00, 0x01, 0x02, 0x0E],
-    );
+    expect(encodeConfigResponse(cmd: 0x01, param: 0x7F, data: [0x02]), [
+      0x55,
+      0xAA,
+      0x81,
+      0x7F,
+      0x00,
+      0x01,
+      0x02,
+      0x0E,
+    ]);
   });
 
   test('little-endian numbers round-trip', () {
@@ -77,9 +92,17 @@ void main() {
     final text = <int>[];
     final stream = <int>[
       ...'{"list":[]}\r\n'.codeUnits,
-      ...encodeConfigResponse(cmd: 0x01, param: 0x01, data: [0x10, 0x27, 0x00, 0x00]),
+      ...encodeConfigResponse(
+        cmd: 0x01,
+        param: 0x01,
+        data: [0x10, 0x27, 0x00, 0x00],
+      ),
       ...'{"list":[]}'.codeUnits,
-      ...encodeConfigResponse(cmd: 0x03, param: 0, data: [0x00, 0x04, 0x01, 0x00, 0x00, 0x00]),
+      ...encodeConfigResponse(
+        cmd: 0x03,
+        param: 0,
+        data: [0x00, 0x04, 0x01, 0x00, 0x00, 0x00],
+      ),
     ];
     router.add(
       stream,
@@ -102,9 +125,17 @@ void main() {
   test('router resyncs after a broken frame and a byte-by-byte feed', () {
     final router = BleFrameRouter();
     final configs = <ConfigFrame>[];
-    final broken = encodeConfigResponse(cmd: 0x01, param: 0x01, data: [1, 0, 0, 0]);
+    final broken = encodeConfigResponse(
+      cmd: 0x01,
+      param: 0x01,
+      data: [1, 0, 0, 0],
+    );
     broken[broken.length - 1] ^= 0xFF;
-    final good = encodeConfigResponse(cmd: 0x02, param: 0x14, data: [0x0A, 0, 0, 0]);
+    final good = encodeConfigResponse(
+      cmd: 0x02,
+      param: 0x14,
+      data: [0x0A, 0, 0, 0],
+    );
     for (final byte in [...broken, ...good]) {
       router.add(
         [byte],
@@ -136,6 +167,7 @@ void main() {
       0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, //
       0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x10, 0x11, 0x12, //
       0x13, 0x14, 0x20, 0x21, 0x22,
+      0x23, 0x24, 0x25, 0x26,
     });
     expect(configParam(0x01)!.validate(10000), isNull);
     expect(configParam(0x01)!.validate(10300), contains('500'));
@@ -145,7 +177,10 @@ void main() {
     expect(configParam(0x11)!.describe(encodeU32(0)), '无亚音');
     expect(configParam(0x11)!.describe(encodeU32(12)), 'CTCSS 12');
     expect(configParam(0x13)!.describe(encodeU32(1)), '中国');
-    expect(configParam(0x20)!.describe('060C3F44_talkie'.codeUnits), '060C3F44_talkie');
+    expect(
+      configParam(0x20)!.describe('060C3F44_talkie'.codeUnits),
+      '060C3F44_talkie',
+    );
     // 0x22 蓝牙上报周期：1–86400000 ms，超出范围在本地拦下。
     expect(configParam(0x22)!.validate(1), isNull);
     expect(configParam(0x22)!.validate(86400000), isNull);
@@ -153,5 +188,11 @@ void main() {
     expect(configParam(0x22)!.validate(86400001), contains('86400000'));
     expect(configParam(0x22)!.describe(encodeU32(30000)), '30000 ms');
     expect(describeConfigValue(0x22, encodeU32(15000)), '15000 ms');
+    expect(configParam(0x23)!.describe(encodeU32(1)), '通讯正常');
+    expect(configParam(0x24)!.describe(encodeU32(12)), '12 颗');
+    expect(configParam(0x24)!.describe(encodeU32(0xFFFFFFFF)), '未知');
+    expect(configParam(0x25)!.describe(const []), '未知');
+    expect(configParam(0x26)!.describe(encodeU32(2)), '已定位');
+    expect(configParam(0x23)!.validate(1), contains('只读'));
   });
 }

@@ -16,6 +16,7 @@ import 'package:interphone_app/services/app_state.dart';
 import 'package:interphone_app/services/map_store.dart';
 import 'package:interphone_app/ui/home.dart';
 import 'package:interphone_app/ui/map_view.dart';
+import 'package:interphone_app/ui/deleted_page.dart';
 
 import 'support/fake_ble.dart';
 
@@ -184,12 +185,18 @@ void main() {
     final maps = MapStore();
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: ProfilePage(state: state, maps: maps)),
+        home: Scaffold(
+          body: ProfilePage(state: state, maps: maps),
+        ),
       ),
     );
     await tester.pumpAndSettle();
     expect(state.records, isEmpty);
-    await tester.tap(find.byKey(const Key('simulate-entry')));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    final simulatorEntry = find.byKey(const Key('simulate-entry'));
+    await tester.ensureVisible(simulatorEntry);
+    await tester.tap(simulatorEntry);
     await tester.pumpAndSettle();
     expect(find.text('模拟接收（自用调试）'), findsOneWidget);
     await tester.tap(find.text('模拟 4 台设备上报'));
@@ -199,15 +206,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.records, hasLength(4));
     expect(state.localId, 'FEED0001');
+    expect(state.records['FEED0002']!.latitude, closeTo(38.004307, 1e-6));
     expect(
-      state.records['FEED0002']!.latitude,
-      closeTo(38.0235, 1e-6),
+      state.terminal.where((entry) => entry.direction == 'RX'),
+      isNotEmpty,
     );
-    expect(state.terminal.where((entry) => entry.direction == 'RX'), isNotEmpty);
 
-    await tester.tap(find.byKey(const Key('simulate-entry')));
+    FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('清除模拟设备'));
+    final simulatorEntryAgain = find.byKey(const Key('simulate-entry'));
+    await tester.ensureVisible(simulatorEntryAgain);
+    await tester.tap(simulatorEntryAgain);
+    await tester.pumpAndSettle();
+    final clearSimulation = find.text('清除模拟设备');
+    await tester.ensureVisible(clearSimulation);
+    await tester.tap(clearSimulation);
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
@@ -217,67 +230,66 @@ void main() {
     state.dispose();
     maps.dispose();
   });
-  testWidgets(
-    'offline switch swaps the source list for local packs',
-    (tester) async {
-      tester.view.physicalSize = const Size(360, 800);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final state = MapLocationState()
-        ..phoneLatitude = 38.02
-        ..phoneLongitude = 114.5;
-      final maps = MapStore();
-      OfflinePack pack(String id, String name, LatLng center) => OfflinePack(
-        id: id,
-        name: name,
-        directory: 'unused-$id',
-        source: MapSource(id: 'src-$id', name: name, url: '', attribution: 't'),
-        center: center,
-      );
-      maps.packs.addAll([
-        pack('pack-a', '石家庄离线包', const LatLng(38.02, 114.5)),
-        pack('pack-b', '上海离线包', const LatLng(31.2, 121.5)),
-      ]);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: AllDevicesMapPage(
-            state: state,
-            maps: maps,
-            renderTiles: false,
-            onDeviceTap: (_) {},
-          ),
+  testWidgets('offline switch swaps the source list for local packs', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final state = MapLocationState()
+      ..phoneLatitude = 38.02
+      ..phoneLongitude = 114.5;
+    final maps = MapStore();
+    OfflinePack pack(String id, String name, LatLng center) => OfflinePack(
+      id: id,
+      name: name,
+      directory: 'unused-$id',
+      source: MapSource(id: 'src-$id', name: name, url: '', attribution: 't'),
+      center: center,
+    );
+    maps.packs.addAll([
+      pack('pack-a', '石家庄离线包', const LatLng(38.02, 114.5)),
+      pack('pack-b', '上海离线包', const LatLng(31.2, 121.5)),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AllDevicesMapPage(
+          state: state,
+          maps: maps,
+          renderTiles: false,
+          onDeviceTap: (_) {},
         ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('标准地图'), findsOneWidget);
-      expect(find.byKey(const Key('offline-pack-dropdown')), findsNothing);
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('标准地图'), findsOneWidget);
+    expect(find.byKey(const Key('offline-pack-dropdown')), findsNothing);
 
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
-      expect(maps.offlineOnly, true);
-      expect(maps.selectedPack!.id, 'pack-a');
-      expect(find.byKey(const Key('offline-pack-dropdown')), findsOneWidget);
-      expect(find.text('石家庄离线包'), findsOneWidget);
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(maps.offlineOnly, true);
+    expect(maps.selectedPack!.id, 'pack-a');
+    expect(find.byKey(const Key('offline-pack-dropdown')), findsOneWidget);
+    expect(find.text('石家庄离线包'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('offline-pack-dropdown')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('上海离线包').last);
-      await tester.pumpAndSettle();
-      expect(maps.selectedPack!.id, 'pack-b');
-      expect(maps.source.id, 'src-pack-b');
+    await tester.tap(find.byKey(const Key('offline-pack-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('上海离线包').last);
+    await tester.pumpAndSettle();
+    expect(maps.selectedPack!.id, 'pack-b');
+    expect(maps.source.id, 'src-pack-b');
 
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
-      expect(maps.offlineOnly, false);
-      expect(maps.selectedPack, null);
-      expect(find.byKey(const Key('offline-pack-dropdown')), findsNothing);
-      expect(tester.takeException(), null);
-      await tester.pumpWidget(const SizedBox());
-      state.dispose();
-      maps.dispose();
-    },
-  );
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(maps.offlineOnly, false);
+    expect(maps.selectedPack, null);
+    expect(find.byKey(const Key('offline-pack-dropdown')), findsNothing);
+    expect(tester.takeException(), null);
+    await tester.pumpWidget(const SizedBox());
+    state.dispose();
+    maps.dispose();
+  });
   testWidgets(
     'location arriving after opening the map updates marker and camera',
     (tester) async {
@@ -381,10 +393,7 @@ void main() {
           .mapController!;
       expect(
         controller.camera.center,
-        sourcePosition(
-          const LatLng(37.998940, 114.483055),
-          maps.source.gcj02,
-        ),
+        sourcePosition(const LatLng(37.998940, 114.483055), maps.source.gcj02),
       );
       expect(state.records, hasLength(1));
       await tester.pumpWidget(const SizedBox());
@@ -426,7 +435,7 @@ void main() {
       expect(find.textContaining('设备编号'), findsOneWidget);
       expect(find.byType(DeviceMap), findsOneWidget);
       await capture(tester, boundaryKey, 'device-details');
-      await tester.pageBack();
+      await tester.tap(find.byIcon(Icons.arrow_back).first);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('all-devices-map')));
       await tester.pumpAndSettle();
@@ -434,7 +443,7 @@ void main() {
         tester.widget<MarkerLayer>(find.byType(MarkerLayer)).markers.length,
         2,
       );
-      await tester.pageBack();
+      await tester.tap(find.byIcon(Icons.arrow_back).first);
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.bluetooth).last);
       await tester.pumpAndSettle();
@@ -588,7 +597,11 @@ void main() {
         ..offlineCycles = 2;
       final maps = MapStore();
       state.receive(
-        utf8.encode('${jsonEncode({'list': [fixtureRecord()]})}\r\n'),
+        utf8.encode(
+          '${jsonEncode({
+            'list': [fixtureRecord()],
+          })}\r\n',
+        ),
       );
       // A device that stopped reporting more than two periods ago.
       state.records['07624DB9'] = DeviceRecord(
@@ -611,10 +624,7 @@ void main() {
       final staleRow = find.byKey(const Key('device-row-07624DB9'));
       expect(staleRow, findsOneWidget);
       expect(
-        find.descendant(
-          of: staleRow,
-          matching: find.text('离线'),
-        ),
+        find.descendant(of: staleRow, matching: find.text('离线')),
         findsOneWidget,
       );
       expect(
@@ -650,7 +660,7 @@ void main() {
       expect(state.deleted, isEmpty);
 
       // Every map preview carries the east/south/west/north compass.
-      await tester.pageBack();
+      Navigator.of(tester.element(find.byType(DeletedDevicesPage))).pop();
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.dns_outlined).last);
       await tester.pumpAndSettle();

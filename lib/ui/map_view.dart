@@ -7,6 +7,7 @@ import 'package:flutter_map_mbtiles/flutter_map_mbtiles.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../domain/map_models.dart';
+import '../domain/device_tracks.dart';
 import '../domain/telemetry.dart';
 import '../services/app_state.dart';
 import '../services/map_store.dart';
@@ -79,12 +80,14 @@ class DeviceMap extends StatefulWidget {
     required this.state,
     required this.maps,
     this.deviceId,
+    this.track,
     this.renderTiles = true,
     this.onDeviceTap,
   });
   final AppState state;
   final MapStore maps;
   final String? deviceId;
+  final DeviceTrack? track;
   final bool renderTiles;
   final ValueChanged<String>? onDeviceTap;
   @override
@@ -97,6 +100,7 @@ class _DeviceMapState extends State<DeviceMap> {
   bool _hadPoints = false;
   bool _hadPhonePosition = false;
   String? _lastMapIdentity;
+  String? _lastTrackIdentity;
 
   @override
   void initState() {
@@ -129,6 +133,16 @@ class _DeviceMapState extends State<DeviceMap> {
             (widget.deviceId == null || widget.deviceId == device.id),
       )
       .toList();
+  List<LatLng> get trackPoints =>
+      widget.track?.points
+          .map(
+            (point) => sourcePosition(
+              LatLng(point.latitude, point.longitude),
+              widget.maps.source.gcj02,
+            ),
+          )
+          .toList(growable: false) ??
+      const [];
   List<LatLng> get points => records
       .map(
         (device) => sourcePosition(
@@ -140,7 +154,7 @@ class _DeviceMapState extends State<DeviceMap> {
   void fit() {
     if (!_ready) return;
     final visiblePoints = [
-      ...points,
+      ...(trackPoints.isEmpty ? points : trackPoints),
       if (widget.deviceId == null && phonePosition != null) phonePosition!,
     ];
     if (visiblePoints.length == 1) {
@@ -183,12 +197,18 @@ class _DeviceMapState extends State<DeviceMap> {
 
   Widget buildMap(BuildContext context) {
     final currentPoints = points;
+    final currentTrackPoints = trackPoints;
     final phone = phonePosition;
     final identity = '${widget.maps.source.id}/${widget.maps.selectedPack?.id}';
+    final trackIdentity = widget.track == null
+        ? null
+        : '${widget.track!.deviceId}/${widget.track!.startedAt.microsecondsSinceEpoch}/'
+              '${widget.track!.endedAt.microsecondsSinceEpoch}';
     if (_ready &&
         ((!_hadPoints && currentPoints.isNotEmpty) ||
             (!_hadPhonePosition && phone != null && currentPoints.isEmpty) ||
-            _lastMapIdentity != identity)) {
+            _lastMapIdentity != identity ||
+            _lastTrackIdentity != trackIdentity)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _ready) fit();
       });
@@ -196,7 +216,9 @@ class _DeviceMapState extends State<DeviceMap> {
     _hadPoints = currentPoints.isNotEmpty;
     _hadPhonePosition = phone != null;
     _lastMapIdentity = identity;
+    _lastTrackIdentity = trackIdentity;
     final initial =
+        currentTrackPoints.firstOrNull ??
         currentPoints.firstOrNull ??
         phone ??
         widget.maps.selectedPack?.center ??
@@ -207,7 +229,10 @@ class _DeviceMapState extends State<DeviceMap> {
           mapController: controller,
           options: MapOptions(
             initialCenter: initial,
-            initialZoom: currentPoints.isNotEmpty || phone != null
+            initialZoom:
+                currentTrackPoints.isNotEmpty ||
+                    currentPoints.isNotEmpty ||
+                    phone != null
                 ? 14
                 : widget.maps.selectedPack != null
                 ? packPreviewZoom
@@ -237,6 +262,16 @@ class _DeviceMapState extends State<DeviceMap> {
                   '${widget.maps.source.id}-${widget.maps.selectedPack?.id}-${widget.maps.offlineOnly}',
                 ),
                 maps: widget.maps,
+              ),
+            if (currentTrackPoints.length > 1)
+              PolylineLayer(
+                polylines: [
+                  Polyline(
+                    points: currentTrackPoints,
+                    color: const Color(0xFF2F67B2),
+                    strokeWidth: 4,
+                  ),
+                ],
               ),
             MarkerLayer(
               markers: [
@@ -283,7 +318,7 @@ class _DeviceMapState extends State<DeviceMap> {
                             size: 36,
                             color: device.sos
                                 ? const Color(0xFFBA3445)
-                                : device.id == widget.state.localId
+                                : widget.state.isLocalGateway(device)
                                 ? const Color(0xFF2F67B2)
                                 : const Color(0xFF318079),
                           ),
@@ -338,6 +373,30 @@ class _DeviceMapState extends State<DeviceMap> {
                       ),
                     ),
                   ),
+                if (currentTrackPoints.isNotEmpty)
+                  Marker(
+                    key: const Key('track-start-marker'),
+                    point: currentTrackPoints.first,
+                    width: 36,
+                    height: 42,
+                    child: const Icon(
+                      Icons.play_circle_fill,
+                      size: 34,
+                      color: Color(0xFF318079),
+                    ),
+                  ),
+                if (currentTrackPoints.length > 1)
+                  Marker(
+                    key: const Key('track-end-marker'),
+                    point: currentTrackPoints.last,
+                    width: 36,
+                    height: 42,
+                    child: const Icon(
+                      Icons.flag_circle,
+                      size: 34,
+                      color: Color(0xFFBA3445),
+                    ),
+                  ),
               ],
             ),
           ],
@@ -356,7 +415,9 @@ class _DeviceMapState extends State<DeviceMap> {
               ),
               child: Text(
                 '${widget.maps.offlineOnly ? '离线地图' : widget.maps.source.name}'
-                ' · ${records.length} 台对讲机${phone == null ? '' : ' · 手机已定位'}',
+                ' · ${records.length} 台对讲机'
+                '${widget.track == null ? '' : ' · 轨迹 ${currentTrackPoints.length} 点'}'
+                '${phone == null ? '' : ' · 手机已定位'}',
                 style: const TextStyle(fontSize: 12),
               ),
             ),
@@ -427,11 +488,7 @@ class _DeviceMapState extends State<DeviceMap> {
             ],
           ),
         ),
-        Positioned(
-          left: 10,
-          bottom: 26,
-          child: MapCompass(),
-        ),
+        Positioned(left: 10, bottom: 26, child: MapCompass()),
         Positioned(
           left: 0,
           right: 0,
@@ -558,10 +615,7 @@ class _CompassPainter extends CustomPainter {
       ..lineTo(centre.dx - 4, 26)
       ..lineTo(centre.dx + 4, 26)
       ..close();
-    canvas.drawPath(
-      needle,
-      Paint()..color = const Color(0xFFBA3445),
-    );
+    canvas.drawPath(needle, Paint()..color = const Color(0xFFBA3445));
   }
 
   @override
@@ -610,9 +664,10 @@ class AllDevicesMapPage extends StatelessWidget {
                       ? DropdownButton<String>(
                           key: const Key('offline-pack-dropdown'),
                           isExpanded: true,
-                          value: maps.packs.any(
-                            (pack) => pack.id == maps.selectedPack?.id,
-                          )
+                          value:
+                              maps.packs.any(
+                                (pack) => pack.id == maps.selectedPack?.id,
+                              )
                               ? maps.selectedPack!.id
                               : null,
                           hint: Text(
@@ -636,7 +691,9 @@ class AllDevicesMapPage extends StatelessWidget {
                               : (id) {
                                   if (id == null) return;
                                   maps.selectPack(
-                                    maps.packs.firstWhere((pack) => pack.id == id),
+                                    maps.packs.firstWhere(
+                                      (pack) => pack.id == id,
+                                    ),
                                   );
                                 },
                         )
@@ -645,7 +702,9 @@ class AllDevicesMapPage extends StatelessWidget {
                           value: maps.selectedPack == null
                               ? maps.source.id
                               : null,
-                          hint: Text(maps.selectedPack?.name ?? maps.source.name),
+                          hint: Text(
+                            maps.selectedPack?.name ?? maps.source.name,
+                          ),
                           items: maps.sources
                               .map(
                                 (source) => DropdownMenuItem(

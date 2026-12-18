@@ -6,9 +6,11 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../domain/config_protocol.dart';
+import '../domain/device_tracks.dart';
 import '../domain/telemetry.dart';
 import 'ble_link.dart';
 import 'config_client.dart';
+import 'track_store.dart';
 
 class TerminalEntry {
   const TerminalEntry(
@@ -78,7 +80,13 @@ class DeletedDevice {
 class AppState extends ChangeNotifier {
   /// [configPacing] 打开时，写参数前会等设备 Flash 收尾并探一次在线状态；
   /// 界面测试里可以关掉，让帧序固定。
-  AppState(this.ble, {bool ticking = true, bool configPacing = true}) {
+  AppState(
+    this.ble, {
+    bool ticking = true,
+    bool configPacing = true,
+    this._autoReadLoraPeriod = false,
+    TrackStore? trackStore,
+  }) : trackStore = trackStore ?? TrackStore.inMemory() {
     ble.addListener(_linkChanged);
     _incoming = ble.incoming.stream.listen(receive);
     config = ConfigClient(
@@ -88,6 +96,7 @@ class AppState extends ChangeNotifier {
           ? const Duration(milliseconds: 350)
           : Duration.zero,
     );
+    config.addListener(_syncLoraPeriod);
     if (ticking) {
       _ticker = Timer.periodic(
         const Duration(seconds: 10),
@@ -96,6 +105,8 @@ class AppState extends ChangeNotifier {
     }
   }
   final BleLink ble;
+  final TrackStore trackStore;
+  final bool _autoReadLoraPeriod;
   final Map<String, DeviceRecord> records = {};
   final List<TerminalEntry> terminal = [];
 
@@ -124,6 +135,10 @@ class AppState extends ChangeNotifier {
   int detectSeconds = 60;
   int offlineCycles = 3;
   DeviceSort deviceSort = DeviceSort.recent;
+  int? loraPeriodMilliseconds;
+  bool loraPeriodLoading = false;
+  bool _loraPeriodReadPending = false;
+  final Map<String, int> _simulatedLoraPeriods = {};
 
   /// How many frames each device id has been seen in, this install.
   final Map<String, int> packets = {};
@@ -149,6 +164,7 @@ class AppState extends ChangeNotifier {
   double? phoneLatitude;
   double? phoneLongitude;
   DateTime? phonePositionAt;
+  bool phonePositionSimulated = false;
   bool locating = false;
   String? locationError;
 
@@ -211,13 +227,16 @@ class AppState extends ChangeNotifier {
       )
       .toList();
   String nameOf(DeviceRecord device) => aliases[device.id] ?? device.id;
+  bool isLocalGateway(DeviceRecord device) =>
+      device.id == localId || device.transmissions != null;
   int packetsOf(String id) => packets[id] ?? 0;
   Presence presenceOf(DeviceRecord device) => device.presenceAt(
     DateTime.now(),
     periodSeconds: detectSeconds,
     cycles: offlineCycles,
   );
-  String stateOf(DeviceRecord device) => device.id == localId && !ble.connected
+  String stateOf(DeviceRecord device) =>
+      isLocalGateway(device) && !ble.connected
       ? '蓝牙已断开'
       : presenceOf(device).label;
   String distanceTo(DeviceRecord device) {
@@ -246,12 +265,15 @@ class AppState extends ChangeNotifier {
                 _preferences!.getInt('freshness_seconds') ??
                 60)
             .clamp(5, 3600);
-    offlineCycles = (_preferences!.getInt('offline_cycles') ?? 3).clamp(
-      2,
-      20,
-    );
+    offlineCycles = (_preferences!.getInt('offline_cycles') ?? 3).clamp(2, 20);
     deviceSort = DeviceSort.byName(_preferences!.getString('device_sort'));
     rxJoinMs = (_preferences!.getInt('rx_join_ms') ?? 50).clamp(0, 1000);
+    final savedLoraPeriod = _preferences!.getInt('lora_period_ms');
+    if (savedLoraPeriod != null &&
+        savedLoraPeriod >= 500 &&
+        savedLoraPeriod <= 60000) {
+      loraPeriodMilliseconds = savedLoraPeriod;
+    }
     try {
       final savedAliases =
           jsonDecode(_preferences!.getString('aliases') ?? '{}') as Map;
@@ -279,6 +301,9 @@ class AppState extends ChangeNotifier {
           if (value is num) packets[key.toString()] = value.toInt();
         });
       }
+      for (final entry in packets.entries) {
+        trackStore.seedLegacyCount(entry.key, entry.value);
+      }
       final removed =
           jsonDecode(_preferences!.getString('deleted') ?? '[]') as List;
       for (final item in removed) {
@@ -298,10 +323,57 @@ class AppState extends ChangeNotifier {
             _preferences!.getString('write_uuid') ?? link.writeUuid;
       }
     } catch (_) {}
+    _syncLoraPeriod();
     notifyListeners();
   }
 
+  void _syncLoraPeriod() {
+    final value = config.number(0x01);
+    if (value == null || value < 500 || value > 60000) return;
+    if (loraPeriodMilliseconds == value) return;
+    loraPeriodMilliseconds = value;
+    unawaited(_preferences?.setInt('lora_period_ms', value));
+    notifyListeners();
+  }
+
+  Future<void> refreshLoraPeriod({bool force = false}) async {
+    if (_disposed || !ble.ready || _loraPeriodReadPending) return;
+    if (!force && loraPeriodMilliseconds != null) return;
+    _loraPeriodReadPending = true;
+    loraPeriodLoading = true;
+    notifyListeners();
+    try {
+      await config.read(0x01);
+    } catch (_) {
+      if (!_disposed) _syncLoraPeriod();
+    } finally {
+      _loraPeriodReadPending = false;
+      loraPeriodLoading = false;
+      notifyListeners();
+    }
+  }
+
+  DeviceReceptionStats receptionStatsOf(String id, {DateTime? now}) {
+    final current = now ?? DateTime.now();
+    final period = loraPeriodForDevice(id);
+    final stored = trackStore.receptionStats(
+      id,
+      now: current,
+      periodMilliseconds: period,
+    );
+    return DeviceReceptionStats(
+      total: stored.total > packetsOf(id) ? stored.total : packetsOf(id),
+      lastMinute: stored.lastMinute,
+      lastHour: stored.lastHour,
+      periodMilliseconds: period,
+    );
+  }
+
+  int? loraPeriodForDevice(String id) =>
+      _simulatedLoraPeriods[id] ?? loraPeriodMilliseconds;
+
   void _linkChanged() {
+    final becameReady = ble.ready && !_wasReady;
     if (_wasReady && !ble.ready) _resetReceiveStream();
     if (!ble.connected && _wasConnected) _resetReceiveStream();
     if (ble.connected && !_wasConnected) {
@@ -310,6 +382,9 @@ class AppState extends ChangeNotifier {
     }
     _wasConnected = ble.connected;
     _wasReady = ble.ready;
+    if (becameReady && _autoReadLoraPeriod) {
+      unawaited(refreshLoraPeriod(force: true));
+    }
     notifyListeners();
   }
 
@@ -364,26 +439,72 @@ class AppState extends ChangeNotifier {
   void _handleJson(String frame) {
     if (!frame.trimLeft().startsWith('{')) return;
     try {
-      final incomingRecords = TelemetryDecoder.parse(frame, DateTime.now());
-      localId = incomingRecords.first.id;
-      for (final record in incomingRecords) {
-        records[record.id] = record;
-        packets[record.id] = (packets[record.id] ?? 0) + 1;
-      }
-      if (records.length > 512) {
-        final oldest = records.values.toList()
-          ..sort(
-            (first, second) => first.receivedAt.compareTo(second.receivedAt),
-          );
-        for (final record in oldest.take(records.length - 512)) {
-          records.remove(record.id);
-        }
-      }
-      _saveTimer?.cancel();
-      _saveTimer = Timer(const Duration(seconds: 1), () => unawaited(_saveRecords()));
+      _acceptReports(TelemetryDecoder.parse(frame, DateTime.now()));
     } on FormatException {
       invalidReports++;
     }
+  }
+
+  void injectSimulatedReports(
+    List<DeviceRecord> reports, {
+    int? periodMilliseconds,
+  }) {
+    if (_disposed || reports.isEmpty) return;
+    if (periodMilliseconds != null &&
+        periodMilliseconds >= 500 &&
+        periodMilliseconds <= 86400000) {
+      for (final id in reports.map((report) => report.id).toSet()) {
+        _simulatedLoraPeriods[id] = periodMilliseconds;
+      }
+    }
+    _acceptReports(reports, simulated: true);
+    _log(
+      TerminalEntry(
+        'RX',
+        const [],
+        DateTime.now(),
+        decodedText: '[模拟] 注入 ${reports.length} 条设备轨迹记录',
+      ),
+    );
+    notifyListeners();
+  }
+
+  void _acceptReports(
+    List<DeviceRecord> incomingRecords, {
+    bool simulated = false,
+  }) {
+    if (incomingRecords.isEmpty) return;
+    localId = incomingRecords.first.id;
+    for (final record in incomingRecords) {
+      records[record.id] = record;
+      packets[record.id] = (packets[record.id] ?? 0) + 1;
+    }
+    try {
+      trackStore.addReports(incomingRecords, simulated: simulated);
+    } catch (failure) {
+      _log(
+        TerminalEntry(
+          '错误',
+          const [],
+          DateTime.now(),
+          message: '保存轨迹记录失败：$failure',
+        ),
+      );
+    }
+    if (records.length > 512) {
+      final oldest = records.values.toList()
+        ..sort(
+          (first, second) => first.receivedAt.compareTo(second.receivedAt),
+        );
+      for (final record in oldest.take(records.length - 512)) {
+        records.remove(record.id);
+      }
+    }
+    _saveTimer?.cancel();
+    _saveTimer = Timer(
+      const Duration(seconds: 1),
+      () => unawaited(_saveRecords()),
+    );
   }
 
   void _handleConfig(ConfigFrame frame, List<int> raw) {
@@ -480,19 +601,24 @@ class AppState extends ChangeNotifier {
   /// Used by the explicit “模拟接收” entry to undo simulated devices; the live
   /// UI never removes records by itself.
   Future<void> forget(bool Function(DeviceRecord record) test) async {
-    final removed = records.values.where(test).map((record) => record.id).toList();
+    final removed = records.values
+        .where(test)
+        .map((record) => record.id)
+        .toList();
     if (removed.isEmpty) return;
     for (final id in removed) {
       records.remove(id);
       packets.remove(id);
+      _simulatedLoraPeriods.remove(id);
       if (localId == id) localId = null;
     }
+    trackStore.deleteDevices(removed);
     notifyListeners();
     await _saveRecords();
   }
 
   /// Moves a device out of the live list into 删除记录, keeping its last report
-/// (and therefore its last position) so it can be restored later.
+  /// (and therefore its last position) so it can be restored later.
   Future<void> remove(String id) async {
     final record = records.remove(id);
     if (record == null) return;
@@ -636,6 +762,7 @@ class AppState extends ChangeNotifier {
       phoneLatitude = position.latitude;
       phoneLongitude = position.longitude;
       phonePositionAt = position.timestamp;
+      phonePositionSimulated = false;
     } catch (failure) {
       locationError = '$failure';
     } finally {
@@ -656,7 +783,9 @@ class AppState extends ChangeNotifier {
     _rxPendingText.clear();
     _rxPendingAt = null;
     unawaited(_incoming?.cancel());
+    config.removeListener(_syncLoraPeriod);
     config.dispose();
+    trackStore.dispose();
     ble.removeListener(_linkChanged);
     ble.dispose();
     super.dispose();

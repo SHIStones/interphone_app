@@ -91,6 +91,18 @@ void main() {
     0x22,
     0x04,
     ...encodeU32(30000),
+    0x23,
+    0x04,
+    ...encodeU32(1),
+    0x24,
+    0x04,
+    ...encodeU32(12),
+    0x25,
+    0x17,
+    ...'2026-12-17 07:04:05.000'.codeUnits,
+    0x26,
+    0x04,
+    ...encodeU32(2),
   ];
 
   /// ListView 懒加载：目标不在树上时先滚到它。
@@ -187,7 +199,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(find.text('读取全部参数完成：已读取 12 项参数'), findsOneWidget);
+    expect(find.text('读取全部参数完成：已读取 16 项参数'), findsOneWidget);
     expect(textOf(tester, 'config-period'), '10000');
     expect(textOf(tester, 'config-freq'), '462000000');
     expect(find.text('普通信道频率（Hz）'), findsOneWidget);
@@ -203,6 +215,8 @@ void main() {
 
     await scrollTo(tester, find.byKey(const Key('config-squelch')));
     expect(textOf(tester, 'config-squelch'), '8');
+    expect(find.textContaining('数值越大，底噪越少'), findsOneWidget);
+    expect(find.textContaining('弱信号被切掉时，每次减 1–2'), findsOneWidget);
 
     await scrollTo(tester, find.byKey(const Key('config-name')));
     expect(textOf(tester, 'config-name'), '060C3F44_talkie');
@@ -210,6 +224,15 @@ void main() {
     await scrollTo(tester, find.byKey(const Key('config-report-period')));
     expect(textOf(tester, 'config-report-period'), '30000');
     expect(find.text('1–86400000，默认 30000 · 30 秒'), findsOneWidget);
+
+    await scrollTo(
+      tester,
+      find.byKey(const Key('config-ro-gnss-communication')),
+    );
+    expect(find.text('通讯正常'), findsOneWidget);
+    expect(find.text('12 颗'), findsOneWidget);
+    expect(find.text('2026-12-17 07:04:05.000'), findsOneWidget);
+    expect(find.text('已定位'), findsOneWidget);
   });
 
   testWidgets('reads A and B channels through separate requests', (
@@ -253,6 +276,53 @@ void main() {
     expect(textOf(tester, 'config-tone-a'), '12');
     expect(textOf(tester, 'config-channel-b'), '7');
     expect(textOf(tester, 'config-tone-b'), '0');
+  });
+
+  testWidgets('GNSS refresh reads only the four GNSS parameters', (
+    tester,
+  ) async {
+    final state = await openPage(tester);
+    final ble = state.ble as FakeBle;
+    state.receive(
+      encodeConfigResponse(cmd: 0x83, param: 0, data: readAllBody()),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final refresh = find.byKey(const Key('config-read-gnss'));
+    await scrollTo(tester, refresh);
+    final previousWrites = ble.writes.length;
+    await tester.tap(refresh);
+    await tester.pump();
+
+    final answers = <int, List<int>>{
+      0x23: encodeU32(1),
+      0x24: encodeU32(9),
+      0x25: '2026-12-18 01:49:10.567'.codeUnits,
+      0x26: encodeU32(1),
+    };
+    for (final entry in answers.entries) {
+      expect(ble.writes.last, encodeConfigRequest(cmd: 0x01, param: entry.key));
+      state.receive(
+        encodeConfigResponse(cmd: 0x81, param: entry.key, data: entry.value),
+      );
+      await tester.pump();
+      await tester.pump();
+    }
+
+    expect(ble.writes.length, previousWrites + 4);
+    expect(ble.writes.skip(previousWrites).map((frame) => frame[3]), [
+      0x23,
+      0x24,
+      0x25,
+      0x26,
+    ]);
+    expect(find.text('通讯正常'), findsOneWidget);
+    expect(find.text('9 颗'), findsOneWidget);
+    expect(find.text('2026-12-18 01:49:10.567'), findsOneWidget);
+    expect(find.text('搜索中'), findsOneWidget);
+    expect(find.textContaining('读取 GNSS 状态完成'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('writes edited LoRa values as one batch frame', (tester) async {
