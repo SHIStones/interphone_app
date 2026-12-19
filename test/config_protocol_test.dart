@@ -153,7 +153,7 @@ void main() {
     final router = BleFrameRouter();
     final configs = <ConfigFrame>[];
     router.add(
-      [0x55, 0xAA, 0x81, 0x01, 0x00, 0xC9],
+      [0x55, 0xAA, 0x81, 0x01, 0x00, 0xE1],
       onText: (_) {},
       onJson: (_) {},
       onConfig: (frame, raw) => configs.add(frame),
@@ -166,7 +166,7 @@ void main() {
     expect(configParams.map((param) => param.id).toSet(), {
       0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, //
       0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x10, 0x11, 0x12, //
-      0x13, 0x14, 0x20, 0x21, 0x22,
+      0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x20, 0x21, 0x22,
       0x23, 0x24, 0x25, 0x26,
     });
     expect(configParam(0x01)!.validate(10000), isNull);
@@ -176,6 +176,20 @@ void main() {
     expect(configParam(0x10)!.validate(23), contains('22'));
     expect(configParam(0x11)!.describe(encodeU32(0)), '无亚音');
     expect(configParam(0x11)!.describe(encodeU32(12)), 'CTCSS 12');
+    expect(configParam(0x15)!.validate(32767), isNull);
+    expect(configParam(0x15)!.validate(32768), contains('32767'));
+    expect(configParam(0x17)!.validate(24), contains('25'));
+    expect(configParam(0x17)!.validate(41), isNull);
+    expect(configParam(0x17)!.validate(64), contains('63'));
+    expect(configParam(0x17)!.describe(encodeU32(41)), '41 码');
+    expect(configParam(0x18)!.validate(0), isNull);
+    expect(configParam(0x18)!.validate(62), contains('61'));
+    expect(configParam(0x19)!.validate(127), isNull);
+    expect(configParam(0x19)!.validate(128), contains('127'));
+    expect(configParam(0x19)!.describe(encodeU32(46)), '46 码');
+    expect(configParam(0x1A)!.validate(7), isNull);
+    expect(configParam(0x1A)!.validate(8), contains('7'));
+    expect(configParam(0x1A)!.describe(encodeU32(6)), '6 级');
     expect(configParam(0x13)!.describe(encodeU32(1)), '中国');
     expect(
       configParam(0x20)!.describe('060C3F44_talkie'.codeUnits),

@@ -71,6 +71,24 @@ void main() {
     0x00,
     0x00,
     0x00,
+    0x15,
+    0x04,
+    ...encodeU32(600),
+    0x16,
+    0x04,
+    ...encodeU32(600),
+    0x17,
+    0x04,
+    ...encodeU32(41),
+    0x18,
+    0x04,
+    ...encodeU32(7),
+    0x19,
+    0x04,
+    ...encodeU32(46),
+    0x1A,
+    0x04,
+    ...encodeU32(6),
     0x20,
     0x0F,
     0x30,
@@ -199,9 +217,10 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(find.text('读取全部参数完成：已读取 16 项参数'), findsOneWidget);
+    expect(find.text('读取全部参数完成：已读取 22 项参数'), findsOneWidget);
     expect(textOf(tester, 'config-period'), '10000');
     expect(textOf(tester, 'config-freq'), '462000000');
+    expect(textOf(tester, 'config-rx-volume'), '6');
     expect(find.text('普通信道频率（Hz）'), findsOneWidget);
     expect(find.text('专用救援信道频率（Hz）'), findsOneWidget);
     expect(find.textContaining('用于日常通信和普通频道 SOS'), findsOneWidget);
@@ -215,8 +234,13 @@ void main() {
 
     await scrollTo(tester, find.byKey(const Key('config-squelch')));
     expect(textOf(tester, 'config-squelch'), '8');
-    expect(find.textContaining('数值越大，底噪越少'), findsOneWidget);
-    expect(find.textContaining('弱信号被切掉时，每次减 1–2'), findsOneWidget);
+    expect(find.textContaining('AT1846S 0x49 高门限寄存器码'), findsOneWidget);
+    expect(find.textContaining('更容易压掉弱信号'), findsOneWidget);
+    expect(textOf(tester, 'config-tx-freq-offset'), '600');
+    expect(textOf(tester, 'config-rx-freq-offset'), '600');
+    expect(textOf(tester, 'config-tx-deviation'), '41');
+    expect(textOf(tester, 'config-squelch-low'), '7');
+    expect(textOf(tester, 'config-mic-gain'), '46');
 
     await scrollTo(tester, find.byKey(const Key('config-name')));
     expect(textOf(tester, 'config-name'), '060C3F44_talkie');
@@ -394,6 +418,12 @@ void main() {
       await answerRead(tester, state, ble, param: 0x11, value: 5, inst: 0);
       await answerRead(tester, state, ble, param: 0x12, value: 1);
       await answerRead(tester, state, ble, param: 0x14, value: 8);
+      await answerRead(tester, state, ble, param: 0x18, value: 7);
+      await answerRead(tester, state, ble, param: 0x15, value: 600);
+      await answerRead(tester, state, ble, param: 0x16, value: 600);
+      await answerRead(tester, state, ble, param: 0x17, value: 41);
+      await answerRead(tester, state, ble, param: 0x19, value: 46);
+      await answerRead(tester, state, ble, param: 0x1A, value: 6);
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(find.text('亚音索引（A 通道）'), findsOneWidget);
       expect(find.text('CTCSS 5'), findsOneWidget);
@@ -417,6 +447,136 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(ble.writes, hasLength(count + 1));
+      expect(find.text('写入对讲参数完成'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'writes squelch thresholds, MIC gain, and receive volume over Bluetooth',
+    (tester) async {
+      final state = await openPage(tester);
+      final ble = state.ble as FakeBle;
+      state.receive(
+        encodeConfigResponse(cmd: 0x83, param: 0, data: readAllBody()),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      final highField = find.byKey(const Key('config-squelch'));
+      final lowField = find.byKey(const Key('config-squelch-low'));
+      final micGainField = find.byKey(const Key('config-mic-gain'));
+      final rxVolumeField = find.byKey(const Key('config-rx-volume'));
+      await scrollTo(tester, highField);
+      await tester.enterText(highField, '10');
+      await scrollTo(tester, lowField);
+      await tester.enterText(lowField, '10');
+      await scrollTo(tester, micGainField);
+      await tester.enterText(micGainField, '48');
+      await scrollTo(tester, rxVolumeField);
+      await tester.enterText(rxVolumeField, '5');
+      await tester.pump();
+      final button = find.byKey(const Key('config-write-voice'));
+      await scrollTo(tester, button);
+      final writesBeforeInvalidThreshold = ble.writes.length;
+      await tester.tap(button);
+      await tester.pump();
+      expect(statusOf(tester), '静噪关门低阈值必须小于开门高阈值');
+      expect(ble.writes, hasLength(writesBeforeInvalidThreshold));
+
+      await scrollTo(tester, lowField);
+      await tester.enterText(lowField, '8');
+      await tester.pump();
+      await scrollTo(tester, button);
+      await tester.tap(button);
+      await tester.pump();
+
+      await answerRead(tester, state, ble, param: 0x12, value: 1);
+      await answerRead(tester, state, ble, param: 0x14, value: 8);
+      await answerRead(tester, state, ble, param: 0x18, value: 7);
+      await answerRead(tester, state, ble, param: 0x15, value: 600);
+      await answerRead(tester, state, ble, param: 0x16, value: 600);
+      await answerRead(tester, state, ble, param: 0x17, value: 41);
+      await answerRead(tester, state, ble, param: 0x19, value: 46);
+      await answerRead(tester, state, ble, param: 0x1A, value: 6);
+      expect(find.text('确认写入（4 项）'), findsOneWidget);
+      await tester.tap(find.text('确认写入（4 项）'));
+      await tester.pump();
+
+      expect(
+        ble.writes.last,
+        encodeConfigRequest(cmd: configWrite, param: 0x19, data: encodeU32(48)),
+      );
+      state.receive(encodeConfigResponse(cmd: configWrite, param: 0x19));
+      await tester.pump();
+      await tester.pump();
+      expect(
+        ble.writes.last,
+        encodeConfigRequest(
+          cmd: configWriteMany,
+          param: 0,
+          data: [
+            0x14,
+            0x04,
+            ...encodeU32(10),
+            0x18,
+            0x04,
+            ...encodeU32(8),
+            0x1A,
+            0x04,
+            ...encodeU32(5),
+          ],
+        ),
+      );
+      state.receive(encodeConfigResponse(cmd: configWriteMany, param: 0));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('写入对讲参数完成'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'writes TX deviation over Bluetooth without touching other RF settings',
+    (tester) async {
+      final state = await openPage(tester);
+      final ble = state.ble as FakeBle;
+      state.receive(
+        encodeConfigResponse(cmd: 0x83, param: 0, data: readAllBody()),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      final deviationField = find.byKey(const Key('config-tx-deviation'));
+      await scrollTo(tester, deviationField);
+      await tester.enterText(deviationField, '42');
+      await tester.pump();
+      final button = find.byKey(const Key('config-write-voice'));
+      await scrollTo(tester, button);
+      await tester.tap(button);
+      await tester.pump();
+
+      await answerRead(tester, state, ble, param: 0x12, value: 1);
+      await answerRead(tester, state, ble, param: 0x14, value: 8);
+      await answerRead(tester, state, ble, param: 0x18, value: 7);
+      await answerRead(tester, state, ble, param: 0x15, value: 600);
+      await answerRead(tester, state, ble, param: 0x16, value: 600);
+      await answerRead(tester, state, ble, param: 0x17, value: 41);
+      await answerRead(tester, state, ble, param: 0x19, value: 46);
+      await answerRead(tester, state, ble, param: 0x1A, value: 6);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('发射语音 deviation 码'), findsNWidgets(2));
+      expect(find.text('41 码'), findsOneWidget);
+      expect(find.text('42 码'), findsOneWidget);
+      await tester.tap(find.text('确认写入（1 项）'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        ble.writes.last,
+        encodeConfigRequest(cmd: configWrite, param: 0x17, data: encodeU32(42)),
+      );
+      state.receive(encodeConfigResponse(cmd: configWrite, param: 0x17));
+      await tester.pump();
+      await tester.pump();
       expect(find.text('写入对讲参数完成'), findsOneWidget);
     },
   );

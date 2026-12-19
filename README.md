@@ -30,7 +30,7 @@
 - **蓝牙**：BLE 扫描、名称过滤、连接、通知接收、按 MTU 分包发送；文本/HEX 收发、换行选择、复制/清空/暂停显示；支持跨通知分包与连续 JSON 对象。
 - **收发显示合并**：可设「接收合并超时」（默认 50 ms，0 表示关闭），窗口内连续到达的字节显示为一条 RX，和串口助手的习惯一致；解析与设备列表不受影响。
 - **调试**：「我的 → 模拟接收」可注入与固件同格式的 CRLF 分帧 JSON；另可生成石家庄塔谈附近四台设备的一小时轨迹，测试定位、统计与地图轨迹功能。
-- **设备参数**：协议 1.0 的二进制参数表读写——LoRa、对讲、蓝牙上报周期、蓝牙身份，以及 GNSS 通讯状态、定位卫星数、UTC 时间和定位状态。参数写入需先确认原值与修改值。
+- **设备参数**：协议 1.0 的二进制参数表读写——LoRa、对讲、蓝牙上报周期、蓝牙身份，以及 GNSS 通讯状态、定位卫星数、UTC 时间和定位状态；支持 AT1846S TX/RX 载波校准、发射 deviation、静噪高/低阈值配对写入与 MIC 增益码调节。参数写入需先确认原值与修改值。
 
 ## 下载安装
 
@@ -38,11 +38,13 @@
 
 最低 Android 7.0（API 24），`compileSdk 37` / `targetSdk 36`，含 `arm64-v8a`、`armeabi-v7a`、`x86_64`。首次使用需要授予「附近设备」权限，旧版安卓扫描还需定位权限与系统定位开关。
 
-`v0.4.0` 的轨迹点号和地图跳转直接使用手机已保存的位置记录。配套 STM32WLE5CC 固件 `V1.1` 支持 25 项参数；如果已能读到 GNSS 四项，不必为了查看轨迹重新烧录。
+`v0.4.1`–`v0.4.3` 的 AT1846S 参数 `0x15`–`0x1A` 需要配套固件 V1.2；当前固件读全部返回 31 项参数。载波校准、deviation 和 MIC 增益码均为设备级参数，不按 A/B 通道分别保存；静噪高/低阈值配对设置。接收音量只改变本机扬声器输出，MIC 增益只影响本机发射音频；这些设置均不会提高 RF 灵敏度或信噪比。模拟器验证不替代真实 BLE 对讲机验收。
 
 ## 从源码构建
 
 需要 Flutter（本项目用 3.50.2 / Dart 3.14.2 验证）、JDK 21 与 Android SDK 平台 37.0、build-tools 36.0.0。
+
+Android Release 签名与跨电脑保持同一证书的步骤见 [docs/ANDROID_SIGNING.md](docs/ANDROID_SIGNING.md)。签名密钥不会提交到公开仓库；另一台电脑需通过安全方式单独取得同一密钥。
 
 ```bash
 flutter pub get
@@ -94,7 +96,7 @@ iOS 侧只保留了工程与权限说明，需在 macOS / Xcode 上自行构建�
 | 响应 | `55 AA` CMD\|0x80 PARAM INST LEN DATA CRC8 |
 | 通知 | `55 AA 05` PARAM INST LEN VALUE CRC8 |
 
-命令码 `0x01` 读单个、`0x02` 写单个、`0x03` 读全部（TLV 列表）、`0x04` 写多个（TLV，整批校验后统一生效）、`0x05` 参数变更通知。CRC-8/SMBUS（多项式 0x07，初值 0，覆盖 CMD 到 DATA），CRC 错或 `LEN > 200` 的帧静默丢弃后重新同步。
+命令码 `0x01` 读单个、`0x02` 写单个、`0x03` 读全部（TLV 列表）、`0x04` 写多个（TLV，整批校验后统一生效）、`0x05` 参数变更通知。CRC-8/SMBUS（多项式 0x07，初值 0，覆盖 CMD 到 DATA），CRC 错或 `LEN > 216` 的帧静默丢弃后重新同步。
 
 参数 ID：`0x00`–`0x26` 如 [蓝牙参数协议说明](docs/config-protocol.md)，`0x23` GNSS 串口通信、`0x24` 定位卫星数、`0x25` UTC 时间、`0x26` 定位状态均只读。
 
@@ -123,7 +125,7 @@ docs/          验证记录与真机调试截图
 
 ## 测试与持续集成
 
-Flutter 3.50.2 / Dart 3.14.2 下 0.4.0+18 的 `flutter analyze` 无问题，发布前配置 `REFERENCE_MBTILES` 后 139 项测试全部通过。覆盖轨迹点位编号、点位列表跳转、GNSS 单项刷新、中文日期、塔谈路线模拟、成功率和地图功能。F 盘 Android Emulator API 37 的安装与启动方式见 [docs/ANDROID_EMULATOR.md](docs/ANDROID_EMULATOR.md)，真机和自动化验证记录见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+Flutter 3.50.2 / Dart 3.14.2 下 `0.4.3+21` 的 `flutter analyze` 通过；`flutter test` 有 140 项通过、1 项因未设置 `REFERENCE_MBTILES` 跳过。正式 APK 已在 HONOR PTP-AN10 / Android 17 安装并启动，手机只保留正式包；签名、安装及测试边界见 [docs/VALIDATION.md](docs/VALIDATION.md)。F 盘 Android Emulator API 37 的安装与启动方式见 [docs/ANDROID_EMULATOR.md](docs/ANDROID_EMULATOR.md)。
 
 CI 见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：推送 `main`、`v*` 标签、PR 与手动触发时，在 Ubuntu 上执行静态分析、测试与覆盖率统计，并构建调试 APK 供下载。历次真机验证记录在 [docs/VALIDATION.md](docs/VALIDATION.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 

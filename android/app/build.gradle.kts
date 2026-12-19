@@ -4,6 +4,9 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val stableSigningKey = file("signing/interphone-release.keystore")
+val hasStableSigningKey = stableSigningKey.isFile
+
 android {
     namespace = "com.shistones.interphone_app"
     // 蓝牙与权限插件要求 API 37；安装最低版本仍由 minSdk 控制。
@@ -30,11 +33,20 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("stableRelease") {
+            storeFile = stableSigningKey
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(
+                if (hasStableSigningKey) "stableRelease" else "debug"
+            )
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

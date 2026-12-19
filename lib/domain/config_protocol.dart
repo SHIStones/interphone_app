@@ -20,8 +20,8 @@ const int configReadAll = 0x03;
 const int configWriteMany = 0x04;
 const int configNotify = 0x05;
 
-/// DATA 最多 200 字节，超过按帧负载错误丢弃。
-const int maxConfigDataBytes = 200;
+/// DATA 最多 224 字节，超过按帧负载错误丢弃。
+const int maxConfigDataBytes = 224;
 
 /// 数值参数固定 4 字节。
 const int configNumberBytes = 4;
@@ -515,11 +515,66 @@ const List<ConfigParam> configParams = [
   ),
   ConfigParam(
     id: 0x14,
-    name: '静噪',
+    name: '静噪开门阈值（高）',
     kind: ConfigKind.number,
     min: 1,
     max: 62,
-    note: '无单位，范围 1–62，默认 8；数值越大，RSSI 静噪门限越高，弱信号越容易被压制。',
+    unit: ' 码',
+    note: 'AT1846S 0x49 高门限码，范围 1–62，默认 8；数值越大越容易压制弱信号，不是 dBm。',
+  ),
+  ConfigParam(
+    id: 0x15,
+    name: '发射载波校准码',
+    kind: ConfigKind.number,
+    min: 0,
+    max: 32767,
+    unit: ' 码',
+    note: '设备级 TX 校准值，默认 600（中性码）；不是 Hz，数值增大使设定载波上移。',
+  ),
+  ConfigParam(
+    id: 0x16,
+    name: '接收载波校准码',
+    kind: ConfigKind.number,
+    min: 0,
+    max: 32767,
+    unit: ' 码',
+    note: '设备级 RX 校准值，默认 600（中性码）；不是 Hz，使用已知信号源和 SINAD/音质校准。',
+  ),
+  ConfigParam(
+    id: 0x17,
+    name: '发射语音 deviation 码',
+    kind: ConfigKind.number,
+    min: 25,
+    max: 63,
+    unit: ' 码',
+    note: '默认 41，作用于全部对讲频道；不是 Hz/kHz。仅在综测仪测量发射频偏后调整，写入后下次 PTT 生效。',
+  ),
+  ConfigParam(
+    id: 0x18,
+    name: '静噪关门阈值（低）',
+    kind: ConfigKind.number,
+    min: 0,
+    max: 61,
+    unit: ' 码',
+    note: 'AT1846S 0x49 低门限码，范围 0–61，默认 7；必须小于 0x14 开门高阈值。不是 dBm。',
+  ),
+  ConfigParam(
+    id: 0x19,
+    name: '发射 MIC 增益码',
+    kind: ConfigKind.number,
+    min: 0,
+    max: 127,
+    unit: ' 码',
+    note: 'AT1846S 0x41[6:0]，默认 46（0x2E），不是 dB；仅影响本机发射语音，不会放大本机接收音量。',
+  ),
+  ConfigParam(
+    id: 0x1A,
+    name: '接收扬声器音量级',
+    kind: ConfigKind.number,
+    min: 0,
+    max: 7,
+    unit: ' 级',
+    note: '默认 6；控制 AT1846S 接收音频输出的 8 档音量，不是 dB，也不提高射频灵敏度或信噪比。',
   ),
   ConfigParam(
     id: 0x20,

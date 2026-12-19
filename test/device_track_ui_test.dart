@@ -39,16 +39,14 @@ void main() {
     expect(stats.total, 361);
     expect(stats.lastMinute, 6);
     expect(stats.successPerMinute, 100);
+    final tracks = state.trackStore.searchTracks(
+      'FEED0001',
+      from: DateTime.now().subtract(const Duration(hours: 2)),
+      to: DateTime.now(),
+    );
     expect(
-      state.trackStore
-          .searchTracks(
-            'FEED0001',
-            from: DateTime.now().subtract(const Duration(hours: 2)),
-            to: DateTime.now(),
-          )
-          .single
-          .points,
-      hasLength(361),
+      tracks.fold<int>(0, (count, track) => count + track.points.length),
+      361,
     );
 
     await tester.tap(find.byKey(const Key('simulate-entry')));

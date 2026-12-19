@@ -55,6 +55,12 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
   late final TextEditingController channelB;
   late final TextEditingController toneB;
   late final TextEditingController squelch;
+  late final TextEditingController squelchLow;
+  late final TextEditingController txFreqOffset;
+  late final TextEditingController rxFreqOffset;
+  late final TextEditingController txDeviation;
+  late final TextEditingController micGain;
+  late final TextEditingController rxVolume;
   late final TextEditingController name;
   late final TextEditingController password;
   late final TextEditingController reportPeriod;
@@ -82,6 +88,12 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     channelB = _controller(0x10, inst: 1);
     toneB = _controller(0x11, inst: 1);
     squelch = _controller(0x14);
+    squelchLow = _controller(0x18);
+    txFreqOffset = _controller(0x15);
+    rxFreqOffset = _controller(0x16);
+    txDeviation = _controller(0x17);
+    micGain = _controller(0x19);
+    rxVolume = _controller(0x1A);
     name = _controller(0x20);
     password = _controller(0x21);
     reportPeriod = _controller(0x22);
@@ -96,6 +108,12 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       channelB,
       toneB,
       squelch,
+      squelchLow,
+      txFreqOffset,
+      rxFreqOffset,
+      txDeviation,
+      micGain,
+      rxVolume,
       name,
       password,
       reportPeriod,
@@ -150,6 +168,12 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     number(0x10, channelB, inst: 1);
     number(0x11, toneB, inst: 1);
     number(0x14, squelch);
+    number(0x18, squelchLow);
+    number(0x15, txFreqOffset);
+    number(0x16, rxFreqOffset);
+    number(0x17, txDeviation);
+    number(0x19, micGain);
+    number(0x1A, rxVolume);
     text(0x20, name);
     text(0x21, password);
     number(0x22, reportPeriod);
@@ -173,6 +197,12 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
       channelB,
       toneB,
       squelch,
+      squelchLow,
+      txFreqOffset,
+      rxFreqOffset,
+      txDeviation,
+      micGain,
+      rxVolume,
       name,
       password,
       reportPeriod,
@@ -239,6 +269,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     final proposed = collect();
     final session = client.session;
     final deviceId = widget.state.ble.deviceId;
+    final valuesBefore = <int, List<int>>{};
     void checkSession() {
       if (!mounted ||
           !widget.state.ble.ready ||
@@ -259,6 +290,7 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
           '无法读取「${_changeName(item.param, item.inst)}」原值，未发送写入',
         );
       }
+      valuesBefore[item.param] = current.bytes;
       if (listEquals(current.bytes, item.bytes)) continue;
       changes.add(
         _ConfigValueChange(
@@ -269,6 +301,25 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
         ),
       );
     }
+    if (changes.any((change) => change.param == 0x14 || change.param == 0x18)) {
+      for (final item in proposed.where(
+        (item) => item.param == 0x14 || item.param == 0x18,
+      )) {
+        if (changes.any((change) => change.param == item.param)) continue;
+        final before = valuesBefore[item.param];
+        if (before == null) {
+          throw const FormatException('无法读取静噪高低阈值原值，未发送写入');
+        }
+        changes.add(
+          _ConfigValueChange(
+            param: item.param,
+            inst: item.inst,
+            before: before,
+            after: item.bytes,
+          ),
+        );
+      }
+    }
     if (!mounted) return _ConfigResult.cancelled;
     checkSession();
     if (changes.isEmpty) return _ConfigResult.unchanged;
@@ -278,7 +329,12 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
     final batch = <int, List<int>>{};
     for (final change in changes) {
       checkSession();
-      if (configParam(change.param)!.bothChannels || change.param == 0x22) {
+      if (configParam(change.param)!.bothChannels ||
+          change.param == 0x15 ||
+          change.param == 0x16 ||
+          change.param == 0x17 ||
+          change.param == 0x19 ||
+          change.param == 0x22) {
         await client.write(change.param, change.after, inst: change.inst);
       } else {
         batch[change.param] = change.after;
@@ -514,6 +570,20 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
         _ProposedConfigValue(param: 0x12, bytes: encodeU32(beep ? 1 : 0)),
       );
       _put(proposed, 0x14, squelch);
+      _put(proposed, 0x18, squelchLow);
+      final high = int.tryParse(squelch.text.trim());
+      final low = int.tryParse(squelchLow.text.trim());
+      if (high == null || low == null) {
+        throw const FormatException('请先读取并填写静噪高、低阈值');
+      }
+      if (low >= high) {
+        throw const FormatException('静噪关门低阈值必须小于开门高阈值');
+      }
+      _put(proposed, 0x15, txFreqOffset);
+      _put(proposed, 0x16, rxFreqOffset);
+      _put(proposed, 0x17, txDeviation);
+      _put(proposed, 0x19, micGain);
+      _put(proposed, 0x1A, rxVolume);
       return proposed;
     });
   }
@@ -822,10 +892,65 @@ class _DeviceConfigPageState extends State<DeviceConfigPage> {
                   'config-squelch',
                   squelch,
                   0x14,
-                  '静噪',
+                  '静噪开门阈值（高）',
                   '1–62，默认 8',
-                  helper: '数值越大，底噪越少，但弱信号也可能听不到。有底噪或无信号时误开，可每次加 1–2；弱信号被切掉时，每次减 1–2。默认 8 起步，边收听边调整。',
+                  helper: 'AT1846S 0x49 高门限寄存器码，不是 dBm。数值调高会减少噪声误开，但更容易压掉弱信号；建议每次调 1–2 并试听。',
                   helperMaxLines: 5,
+                ),
+                _numberField(
+                  'config-squelch-low',
+                  squelchLow,
+                  0x18,
+                  '静噪关门阈值（低）',
+                  '0–61 码，默认 7；必须小于高阈值',
+                  helper: 'AT1846S 0x49 低门限寄存器码，不是 dBm。与高阈值配对形成迟滞，减小临界信号开关抖动；两项会一起写入。',
+                  helperMaxLines: 4,
+                ),
+                _numberField(
+                  'config-rx-volume',
+                  rxVolume,
+                  0x1A,
+                  '接收扬声器音量级',
+                  '0–7 级，默认 6',
+                  helper: '控制接收音频输出的 8 档音量，不是 dB；提高音量只会同时放大语音和底噪，不会提升射频灵敏度或信噪比。建议从 6 起每次调 1 档试听。',
+                  helperMaxLines: 4,
+                ),
+                _numberField(
+                  'config-tx-freq-offset',
+                  txFreqOffset,
+                  0x15,
+                  '发射载波校准码',
+                  '0–32767 码，默认 600（中性码）',
+                  helper: '这是设备级内部码，不是 Hz；用于校正发射载波，改动后保存并在下次发射时使用。',
+                  helperMaxLines: 3,
+                ),
+                _numberField(
+                  'config-rx-freq-offset',
+                  rxFreqOffset,
+                  0x16,
+                  '接收载波校准码',
+                  '0–32767 码，默认 600（中性码）',
+                  helper: '这是设备级内部码，不是 Hz；用已知频率信号源，以 SINAD/音质最佳校准。',
+                  helperMaxLines: 3,
+                ),
+                _numberField(
+                  'config-tx-deviation',
+                  txDeviation,
+                  0x17,
+                  '发射语音 deviation 码',
+                  '25–63 码，默认 41',
+                  helper:
+                      '不是 Hz/kHz；作用于全部对讲频道。用综测仪测量 1 kHz 调制后再调整，写入后下次 PTT 生效。',
+                  helperMaxLines: 3,
+                ),
+                _numberField(
+                  'config-mic-gain',
+                  micGain,
+                  0x19,
+                  '发射 MIC 增益码',
+                  '0–127 码，默认 46（0x2E）',
+                  helper: 'AT1846S 0x41[6:0] 原始码，不是 dB；只影响本机发射语音，不会放大接收音量。逐步调整并检查失真/过调。',
+                  helperMaxLines: 4,
                 ),
                 const SizedBox(height: 8),
                 _readOnlyRow('config-ro-region', 0x13),

@@ -353,3 +353,33 @@ flutter build apk --release
 - 配置 `REFERENCE_MBTILES` 后复跑，139 项测试全部通过，`flutter analyze` 无问题。Release 构建通过 APK v2 签名和 16 KB 对齐检查，使用原调试证书。
 - `interphone-0.4.0-android.apk` 共 67,198,139 字节，与此前安装到手机的试装包 SHA-256 一致：`B0C8D879554BD4E836F9C4696DBDF3BE32FC4378995765D76C6F4E1C16595D2C`。
 - 配套 MCU `V1.1` 为 STM32WLE5CC + CH9141K，包含 GNSS 只读参数 `0x23`–`0x26`。与前述 `0.3.0` 联调时的工程 HEX 一致，固件未在发布时再次烧录。
+
+## 0.4.2+20 AT1846S 参数与模拟器验证
+
+- 对讲参数页新增/开放 AT1846S 参数 `0x15`–`0x19`：TX/RX 载波校准码、TX 语音 deviation 码、静噪关门低阈值和 TX MIC 增益码；静噪高/低阈值成对写入。App 字段范围、单位语义、保存与生效时机见 [config-protocol.md](config-protocol.md)；固件协议及验证记录见固件仓库 `interphone/docs/bluetooth_param_protocol.md`。
+- `flutter analyze` 通过；`flutter test` 有 140 项通过，1 项因未设置 `REFERENCE_MBTILES` 跳过。
+- Release APK 在本机 Android API 35 模拟器安装并启动成功。模拟器没有 CH9141K/AT1846S 硬件，因此该结果仅验证 App 可安装、启动，不代表 BLE 参数读写或射频效果通过。
+- 本轮未连接对讲机做 `0x15`–`0x19` 真机读写、断电保存、频率计/综测仪校准或通话音质验收；后续需按固件仓库 `interphone/docs/bluetooth_param_protocol.md` 第 13 节验证。固件 MDK 编译与宿主测试结果也记录于该节。
+
+## 0.4.2+20 手机与 STM32 真机联调（2026-12-19）
+
+- 设备：HONOR PTP-AN10 / Android 17、`STM32WLE5CC`、`07622D31_talkie`；调试包 `com.shistones.interphone_app.codexdebug`。通过 App 扫描、连接并启用配置通道；完整读取 30/30 项。原用户包 `com.shistones.interphone_app` 保持安装。
+- 参数读回：当前通道与 A/B 均为信道 1、无亚音；静噪高/低阈值 `0x14/0x18 = 2/1`，TX/RX 载波校准码 `0x15/0x16 = 600/600`，deviation `0x17 = 41`，MIC 增益 `0x19 = 46`。`2/1` 是该设备已有 FlashDB 保存值；固件空配置默认仍为 `8/7`。
+- 可逆写入：经 App 将静噪阈值 `2/1 → 3/2`，设备读回 `3/2`；随后恢复 `2/1` 并读回。MIC 增益 `46 → 47 → 46` 均经设备读回确认。未按 PTT，因此不据此声称 TX 音量或通话音质改善。
+- J-Link V9 对 MCU 执行 `SYSRESETREQ` 软件复位，没有擦写或重新烧录；手机重新连接后再读 30 项，`2/1`、`600/600`、`41`、`46` 均保持。未做断电冷启动测试。
+- 本机 `flutter analyze --fatal-infos --fatal-warnings` 通过；`flutter test` 140 项通过、1 项因未设置 `REFERENCE_MBTILES` 跳过；Android debug APK 构建并安装成功。修正了「我的」页将 `0.4.2` 错显示为 `0.4.0` 的版本文字。
+- 未做 RF 发射、频率计/综测仪校准、双机通话或接收音量/噪声对比；当前只有一台对讲机且没有校准信号源。扫描页约 `−44 dBm` 是手机到 CH9141K 的 BLE RSSI，不是 AT1846S 空口信号强度。
+
+## 0.4.3+21 接收音量与固件复位回归（2026-12-19）
+
+- 设备：HONOR PTP-AN10 / Android 17，调试包 `com.shistones.interphone_app.codexdebug`，连接 `07622D31_talkie`（STM32WLE5CC + CH9141K）。
+- 通过设备参数页对 `0x1A` 做可逆写入：设备原值 `6`，确认预览仅显示接收扬声器音量 `6→5`；整表刷新读回 `5` 后，再确认仅写回 `5→6` 并刷新读回 `6`。其他对讲参数没有被改写。
+- 使用 J-Link V9 仅向 `SCB AIRCR` 写入 `VECTKEY | SYSRESETREQ` 触发 MCU 软件复位，没有擦写 Flash；复位后 App 再次读表为 31 项、超时 0、错误 0，音量 `6`、静噪 `2/1`、TX/RX 校准 `600/600`、deviation `41`、MIC `46` 均保持。此项是软件复位验证，不代表断电冷启动测试。
+- 此次验证证明 App 配置入口、蓝牙协议写读、运行时更新和 Flash 保存后的软件复位恢复；没有第二台对讲机或 RF 仪器，未测扬声器声压、远距离可懂度、噪声变化、载波误差或 deviation。音量档只改变本机输出电平，不会改善 RF 信噪比。
+
+## 0.4.3+21 正式版发布安装（2026-12-19）
+
+- Release APK 位于本机 `release/interphone-0.4.3+21.apk`，包名 `com.shistones.interphone_app`，versionCode `21`、versionName `0.4.3`；SHA-256：`A7B432F27F90010FC9380A660B9C0C1EEB83F5BE56B8F5D5D856ECCAA3D63EBA`。
+- APK 签名 SHA-256 为 `5572a6c3747bbc6690bee5328ae6f424e234cc53a3cf4982804bf217acdc1103`，与 [Android 签名说明](ANDROID_SIGNING.md)所记录的本机密钥一致。`release/*.apk` 是本地构建产物，按仓库规则不提交到 Git；GitHub 推送只包含源码和文档。
+- 在 HONOR PTP-AN10 / Android 17 上卸载旧正式版 `0.4.0` 与 `0.4.3` 调试包，安装正式版 `0.4.3+21`；手机主用户仅剩正式包，安装后启动成功。旧 `0.4.0` 使用另一张证书，无法覆盖升级，因此卸载会清除旧版本地数据；平行空间用户原先未安装该应用。
+- 本节只记录安装、版本与签名验证，不代表新增远距离噪声改善或 RF 台架校准完成。
